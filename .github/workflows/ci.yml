@@ -9,13 +9,17 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      zevic_ref:
+        description: "Branch, tag or commit of zevic-lang/zevic to build the kernel with"
+        default: main
 
 permissions:
   contents: write
 
 env:
   # The Zevic that builds the kernel: a branch, a tag or a commit of zevic-lang/zevic.
-  ZEVIC_REF: main
+  ZEVIC_REF: ${{ github.event.inputs.zevic_ref || 'main' }}
 
 jobs:
   build:
