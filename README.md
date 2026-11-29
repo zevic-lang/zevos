@@ -1,4 +1,4 @@
-# os-shell-x64: a small operating system with a shell
+# Zevos: a small operating system with a shell, written in Zevic
 
 A kernel for an x86_64 PC, written in Zevic (`--freestanding`, no runtime, no heap). Limine starts it by BIOS or UEFI. It has
 
@@ -8,14 +8,15 @@ A kernel for an x86_64 PC, written in Zevic (`--freestanding`, no runtime, no he
 - a **shell** with `peek`, `poke`, `dump`, `in`, `out`, `mem`, `cpuid` and more,
 - a **persistent disk**: an ATA (IDE) PIO driver and a tiny file system (`ls`, `cat`, `write`, `append`, `cp`, `mv`, `rm`, `df`).
 
+Each release has the image (`zevos-X.Y.Z.iso`, BIOS and UEFI) to try in QEMU or to write to a USB stick. To build it you need [Zevic](https://github.com/zevic-lang/zevic) (`zevic`, `zevpm` and `zevimg`), `xorriso` and, to run it, QEMU.
+
 ```
 zevimg build
-dd if=/dev/zero of=disk.img bs=1M count=4
 zevimg run --disk disk.img            # a window; the serial port is the terminal too
 zevimg run --headless --disk disk.img # only the terminal: type there, the shell reads the serial port as well
 ```
 
-On a real PC: `zevimg write /dev/sdX` puts the image on a USB stick (BIOS and UEFI; turn Secure Boot off). A real machine has no `disk.img`; the kernel uses the first IDE disk it finds, and says `disk: none` otherwise.
+On a real PC: `zevimg write /dev/sdX` (or any tool that writes an ISO to a disk) puts the image on a USB stick (BIOS and UEFI; turn Secure Boot off). A real machine has no `disk.img`; the kernel uses the first IDE disk it finds, and says `disk: none` otherwise.
 
 ## The shell
 
@@ -56,3 +57,16 @@ Sector 0 is the superblock (`ZEVFS001`), sectors 1 and 2 are the directory (32 e
 ## Not done
 
 Paging of its own (it uses the tables of the loader), a memory allocator, USB, SATA/AHCI and NVMe disks (it needs a disk in IDE mode: QEMU's `if=ide`, or "Legacy/IDE" in the firmware of a real PC), multiple CPUs, programs other than the shell.
+
+## Development
+
+`./run.sh` builds the image, boots it in QEMU with a new disk and checks a session of the shell, then boots again to check that a file is still on the disk. CI does the same on every push, and publishes the image:
+
+- a push to `main` updates the pre-release `nightly`,
+- a tag `vX.Y.Z` (the same as `version` in `zevic.toml`) makes a release with `zevos-X.Y.Z.iso`, the kernel `zevos-X.Y.Z.elf` and `SHA256SUMS.txt`.
+
+This repository was `examples/os-shell-x64` of zevic-lang/zevic; its history is kept.
+
+## License
+
+Apache-2.0, like Zevic.
