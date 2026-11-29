@@ -1,5 +1,5 @@
 [package]
-name = "ShellOs"
+name = "Zevos"
 version = "0.1.0"
 kind = "bin"
 zevic = ">=0.6"
@@ -11,5 +11,5 @@ entry = "_start"
 cflags = ["-mno-sse", "-mno-mmx", "-mno-red-zone", "-mcmodel=kernel"]
 
 [image]
-title = "Zevic shell OS"
+title = "Zevos"
 memory = 256

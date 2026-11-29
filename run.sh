@@ -1,10 +1,9 @@
 #!/bin/sh
 # Builds the kernel and the image, boots it in QEMU with a disk, and checks a session of the shell.
-# usage: examples/os-shell-x64/run.sh   (zevic, zevpm and zevimg on PATH or in build/; needs qemu and xorriso)
+# usage: ./run.sh   (zevic, zevpm and zevimg on PATH, or in $ZEVIC_BIN; needs qemu and xorriso)
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
-BIN=$(cd "$HERE/../.." && pwd)/build
-PATH="$BIN:$PATH"
+if [ -n "${ZEVIC_BIN:-}" ]; then PATH="$ZEVIC_BIN:$PATH"; fi
 cd "$HERE"
 for t in qemu-system-x86_64 xorriso; do
     command -v "$t" >/dev/null 2>&1 || { echo "skipped: $t is not installed"; exit 0; }
@@ -22,4 +21,4 @@ echo "$OUT" | grep -q "page fault" || fail "a fault at a typed address"
 echo "$OUT" | grep -q "0xffffffff80000000: 48" || fail "peek"
 echo "$OUT2" | grep -q "files are kept" || fail "the file system after a reboot"
 echo "$OUT2" | grep -q "hello disk" || fail "the file after a reboot"
-echo "os-shell-x64: ok (shell, peek, fault, disk, reboot)"
+echo "zevos: ok (shell, peek, fault, disk, reboot)"
