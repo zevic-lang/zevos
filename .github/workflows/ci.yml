@@ -77,9 +77,9 @@ jobs:
           name: zevos
           path: dist/*
 
-      # a push to main: the pre-release `nightly` is made again from this commit
+      # a push to main (or a manual run of main with the Zevic of main): the pre-release `nightly` is made again from this commit
       - name: Update the nightly pre-release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && env.ZEVIC_REF == 'main'))
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
