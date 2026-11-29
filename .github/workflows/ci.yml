@@ -1,0 +1,93 @@
+name: build
+
+# Every push and pull request builds the image and checks it in QEMU. A push to main updates the pre-release
+# `nightly`; a tag vX.Y.Z makes a release.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # The Zevic that builds the kernel: a branch, a tag or a commit of zevic-lang/zevic.
+  ZEVIC_REF: main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang lld xorriso qemu-system-x86 ovmf
+
+      - name: Build Zevic
+        run: |
+          git clone --depth 1 --branch "$ZEVIC_REF" https://github.com/zevic-lang/zevic "$RUNNER_TEMP/zevic"
+          make -C "$RUNNER_TEMP/zevic" -j"$(nproc)"
+          echo "ZEVIC_BIN=$RUNNER_TEMP/zevic/build" >> "$GITHUB_ENV"
+          echo "ZEVIC_HOME=$RUNNER_TEMP/zevic" >> "$GITHUB_ENV"
+
+      - name: Check that the tag is the version of the package
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          V=$(sed -n 's/^version = "\(.*\)"/\1/p' zevic.toml | head -1)
+          test "v$V" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} but zevic.toml says $V"; exit 1; }
+
+      - name: Format
+        run: '"$ZEVIC_BIN/zevfmt" -check src'
+
+      - name: Build the image
+        run: |
+          export PATH="$ZEVIC_BIN:$PATH"
+          zevimg setup
+          zevimg build
+
+      - name: Boot it in QEMU and check the shell, the fault and the disk
+        run: ./run.sh
+
+      - name: Boot it by UEFI
+        run: |
+          export PATH="$ZEVIC_BIN:$PATH"
+          OUT=$( (sleep 12; printf 'help\r'; sleep 2) | zevimg run --uefi --headless --timeout 18 2>/dev/null || true)
+          echo "$OUT" | grep -q "peek ADDR" || { echo "$OUT"; exit 1; }
+
+      - name: Collect the files
+        id: files
+        run: |
+          V=$(sed -n 's/^version = "\(.*\)"/\1/p' zevic.toml | head -1)
+          mkdir -p dist
+          cp build/Zevos.iso "dist/zevos-$V.iso"
+          cp build/Zevos.elf "dist/zevos-$V.elf"
+          (cd dist && sha256sum zevos-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zevos
+          path: dist/*
+
+      # a push to main: the pre-release `nightly` is made again from this commit
+      - name: Update the nightly pre-release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete nightly --cleanup-tag --yes || true
+          gh release create nightly dist/* --prerelease --target "$GITHUB_SHA" \
+            --title "nightly ($(git rev-parse --short HEAD))" \
+            --notes "The image built from the latest commit of main. Not a stable release."
+
+      # a tag: a release
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* --title "Zevos ${GITHUB_REF_NAME#v}" --generate-notes
