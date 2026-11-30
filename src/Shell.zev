@@ -3,6 +3,7 @@ module Kernel.Shell
 // The command line: reads a line, splits it into words and runs the command. The line and the words live in the
 // arena (there is no heap): the words are kept as (start, length) pairs in the slots of the state.
 
+import Kernel.Basic as Basic
 import Kernel.Calc as Calc
 import Kernel.Console as Console
 import Kernel.Cpu as Cpu
@@ -329,6 +330,8 @@ fn help() {
     Console.Println("  color NAME|0xRRGGBB     the text color;  bg 0xRRGGBB   the background (clears the screen)")
     Console.Println("  disk  format  ls  cat F  write F TEXT  append F TEXT  cp A B  mv A B  rm F  df")
     Console.Println("  wc F  hexdump F  grep WORD F")
+    Console.Println("  run F                   run a BASIC program (F.bas is compiled to machine code) or a COM file")
+    Console.Println("  compile F.bas OUT.com   save the machine code;  edit F   type lines, a line with . ends;  list F  samples")
     Console.Println("  crash [ud|int3|page]    try an exception;  reboot  poweroff  halt")
     Console.Println("numbers: 255  0xff  -1.  A fault at a typed address returns to the prompt.  Up and Down: the history.")
 }
@@ -1027,6 +1030,156 @@ fn loadWord(i: I64) -> I64 {
     n
 }
 
+// ---- programs ----
+fn endsWith(i: I64, s: String) -> Bool {
+    let n: I64 = wordLen(i)
+    if (n < s.Len()) { return false }
+    mut k: I64 = 0
+    while (k < s.Len()) {
+        if (Hw.Rd8(wordAddr(i) + n - s.Len() + k) != s.ByteAt(k).ToI64Wrap()) { return false }
+        k += 1
+    }
+    true
+}
+
+// Compiles the file in the buffer. Returns the size of the code, or -1 after saying what is wrong.
+fn compileBuffer(n: I64) -> I64 {
+    let buf: I64 = Hw.Arena() + Hw.OffFile
+    if (n < Hw.FileMax) { Hw.Wr8(buf + n, 0) }
+    let size: I64 = Basic.Compile(buf, n)
+    if (size < 0) {
+        Console.Color(Bad)
+        Console.Print("line ")
+        Console.PrintDec(Basic.ErrorLine())
+        Console.Print(": ")
+        Console.Println(Basic.ErrorText())
+        Console.Color(userFg())
+        return -1
+    }
+    size
+}
+
+fn execute() {
+    Hw.Set(Hw.SDataTop, 0)
+    Hw.Set(Hw.SGuard, 1)
+    Hw.ZvCall(Basic.JitAddr().ToCLongLong(), Hw.ZvApiTable().Address().ToI64Wrap().ToCLongLong())
+    Hw.Set(Hw.SGuard, 0)
+}
+
+fn cmdRun() {
+    let n: I64 = loadWord(1)
+    if (n < 0) { return }
+    if (endsWith(1, ".com")) {
+        if (n > 32768) {
+            error("a COM file is at most 32 KiB")
+            return
+        }
+        let buf: I64 = Hw.Arena() + Hw.OffFile
+        mut i: I64 = 0
+        while (i < n) {
+            Hw.Wr8(Basic.JitAddr() + i, Hw.Rd8(buf + i))
+            i += 1
+        }
+    } else {
+        if (compileBuffer(n) < 0) { return }
+    }
+    execute()
+}
+
+fn cmdCompile() {
+    let n: I64 = loadWord(1)
+    if (n < 0) { return }
+    if (argc() < 3) {
+        error("compile SOURCE.bas OUT.com")
+        return
+    }
+    let size: I64 = compileBuffer(n)
+    if (size < 0) { return }
+    let r: I64 = Store.Save(wordAddr(2), wordLen(2), Basic.JitAddr(), size)
+    if (r != 0) {
+        saveError(r)
+        return
+    }
+    Console.PrintDec(size)
+    Console.Println(" bytes of machine code written")
+}
+
+// edit FILE: the lines you type are added to the file; a line with only a . ends.
+fn cmdEdit() {
+    if (!needFs()) { return }
+    if (argc() < 2) {
+        error("edit FILE   (type lines; a line with only a . saves the file)")
+        return
+    }
+    let buf: I64 = Hw.Arena() + Hw.OffFile
+    mut size: I64 = 0
+    let old: I64 = Store.Load(wordAddr(1), wordLen(1), buf, Hw.FileMax - 300)
+    if (old > 0) { size = old }
+    let name: I64 = Hw.Arena() + Hw.OffMisc + 512
+    let nl: I64 = wordLen(1)
+    mut k: I64 = 0
+    while (k < nl && k < 19) {
+        Hw.Wr8(name + k, Hw.Rd8(wordAddr(1) + k))
+        k += 1
+    }
+    while (true) {
+        Console.Print("> ")
+        ReadLine()
+        let n: I64 = Hw.Get(SLen)
+        if (n == 1 && Hw.Rd8(line()) == 46) { break }
+        if (size + n + 1 > Hw.FileMax - 300) {
+            error("the file is full")
+            break
+        }
+        mut i: I64 = 0
+        while (i < n) {
+            Hw.Wr8(buf + size + i, Hw.Rd8(line() + i))
+            i += 1
+        }
+        Hw.Wr8(buf + size + n, 10)
+        size += n + 1
+    }
+    let r: I64 = Store.Save(name, k, buf, size)
+    if (r != 0) {
+        saveError(r)
+        return
+    }
+    Console.PrintDec(size)
+    Console.Println(" bytes saved")
+}
+
+fn put(name: String, text: String) {
+    let buf: I64 = Hw.Arena() + Hw.OffFile
+    mut i: I64 = 0
+    while (i < text.Len()) {
+        Hw.Wr8(buf + i, text.ByteAt(i).ToI64Wrap())
+        i += 1
+    }
+    let nm: I64 = Hw.Arena() + Hw.OffMisc + 512
+    mut k: I64 = 0
+    while (k < name.Len()) {
+        Hw.Wr8(nm + k, name.ByteAt(k).ToI64Wrap())
+        k += 1
+    }
+    let r: I64 = Store.Save(nm, name.Len(), buf, text.Len())
+    if (r != 0) {
+        saveError(r)
+        return
+    }
+    Console.Print("  ")
+    Console.Println(name)
+}
+
+fn cmdSamples() {
+    if (!needFs()) { return }
+    put("hello.bas", "10 PRINT \"Hello from compiled BASIC\"\n20 FOR I = 1 TO 5\n30 PRINT I, I * I\n40 NEXT I\n")
+    put("fizz.bas", "10 FOR I = 1 TO 30\n20 IF I MOD 15 = 0 THEN PRINT \"FizzBuzz\" ELSE IF I MOD 3 = 0 THEN PRINT \"Fizz\" ELSE IF I MOD 5 = 0 THEN PRINT \"Buzz\" ELSE PRINT I\n30 NEXT I\n")
+    put("primes.bas", "10 PRINT 2;\" \";\n20 FOR I = 3 TO 200\n30 FOR J = 2 TO I - 1\n40 IF I MOD J = 0 THEN GOTO 70\n50 NEXT J\n60 PRINT I;\" \";\n70 NEXT I\n80 PRINT\n")
+    put("guess.bas", "10 N = RND(100) + 1\n20 INPUT \"guess 1-100: \", G\n30 IF G < N THEN PRINT \"higher\"\n40 IF G > N THEN PRINT \"lower\"\n50 IF G <> N THEN GOTO 20\n60 PRINT \"yes!\"\n")
+    put("plot.bas", "10 CLS\n20 W = SYS(1): H = SYS(2)\n30 FOR X = 0 TO W - 1 STEP 4\n40 Y = H / 2 + (X * 3 MOD 200) - 100\n50 RECT X, Y, 3, 3, 0xFF8800\n60 NEXT X\n70 SLEEP 2000\n")
+    Console.Println("samples written; try: run hello.bas")
+}
+
 fn isSpace(b: I64) -> Bool {
     b == 32 || b == 10 || b == 9
 }
@@ -1217,6 +1370,11 @@ fn run() {
     else if (is(0, "wc")) { cmdWc() }
     else if (is(0, "hexdump")) { cmdHexdump() }
     else if (is(0, "grep")) { cmdGrep() }
+    else if (is(0, "run")) { cmdRun() }
+    else if (is(0, "compile")) { cmdCompile() }
+    else if (is(0, "edit")) { cmdEdit() }
+    else if (is(0, "list")) { cmdCat() }
+    else if (is(0, "samples")) { cmdSamples() }
     else if (is(0, "poweroff")) { cmdPoweroff() }
     else if (is(0, "reboot")) { reboot() }
     else if (is(0, "halt")) { halt() }

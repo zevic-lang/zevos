@@ -4,6 +4,7 @@ module Kernel
 // a keyboard, a shell with peek and poke, and a disk. Everything is in Zevic except the few instructions of
 // native/boot.S, and nothing uses the runtime: the kernel has no heap.
 
+import Kernel.Api as Api
 import Kernel.Console as Console
 import Kernel.Cpu as Cpu
 import Kernel.Disk as Disk
