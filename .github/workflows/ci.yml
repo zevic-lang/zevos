@@ -13,6 +13,10 @@ on:
       zevic_ref:
         description: "Branch, tag or commit of zevic-lang/zevic to build the kernel with"
         default: main
+      release:
+        description: "Make the release vX.Y.Z (the version of zevic.toml) from this commit, with the image, the kernel and the checksums"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -87,6 +91,15 @@ jobs:
           gh release create nightly dist/* --prerelease --target "$GITHUB_SHA" \
             --title "nightly ($(git rev-parse --short HEAD))" \
             --notes "The image built from the latest commit of main. Not a stable release."
+
+      # a manual run with `release`: the release (and its tag) is made from this commit
+      - name: Release from a manual run
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.release == 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.files.outputs.version }}
+        run: |
+          gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --title "Zevos $VERSION" --generate-notes
 
       # a tag: a release
       - name: Release

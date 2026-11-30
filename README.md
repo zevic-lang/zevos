@@ -70,7 +70,8 @@ Paging of its own (it uses the tables of the loader), a memory allocator, USB, S
 `./run.sh` builds the image, boots it in QEMU with a new disk and checks a session of the shell, then boots again to check that a file is still on the disk. CI does the same on every push, and publishes the image:
 
 - a push to `main` updates the pre-release `nightly`,
-- a tag `vX.Y.Z` (the same as `version` in `zevic.toml`) makes a release with `zevos-X.Y.Z.iso`, the kernel `zevos-X.Y.Z.elf` and `SHA256SUMS.txt`.
+- a tag `vX.Y.Z` (the same as `version` in `zevic.toml`) makes a release with `zevos-X.Y.Z.iso`, the kernel `zevos-X.Y.Z.elf` and `SHA256SUMS.txt`,
+- or run the workflow by hand with `release` checked: it makes the release `vX.Y.Z` (and its tag) from the latest commit of `main`.
 
 This repository was `examples/os-shell-x64` of zevic-lang/zevic; its history is kept.
 
