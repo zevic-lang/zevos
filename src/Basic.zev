@@ -1,0 +1,1269 @@
+module Kernel.Basic
+
+// A BASIC compiler. It reads a program, one numbered line at a time, and writes x86-64 machine code into the
+// executable memory of the kernel (the segment .jit). The code is a program in the COM format of Zevos:
+//
+//   - a flat binary, the entry is its first byte, and it does not depend on the address where it is loaded;
+//   - it is called with the address of the table of services in rdi (the table is in native/boot.S, the functions
+//     are in Api.zev) and returns in rax; it keeps r15 = that table, r14 = a scratch register for the stack;
+//   - the variables A to Z, the limits and steps of the FOR loops, and the arrays live in its stack frame.
+//
+// The language:
+//   statements   REM  LET  PRINT  INPUT  IF..THEN..ELSE  GOTO  GOSUB  RETURN  FOR..TO..STEP  NEXT  END  STOP  DIM
+//                CLS  COLOR  SLEEP  POKE  PSET  RECT  BEEP      (several on a line, separated by :)
+//   expressions  numbers (64 bits; 0x or &H for hex), the variables A to Z, A(i) of an array (DIM A(n): 0 to n),
+//                + - * / MOD  = <> < > <= >=  AND OR NOT  (a true comparison is -1, a false one is 0)
+//                ABS(x) RND(n) PEEK(a) SYS(n) INKEY TICKS
+//   there are no strings except the texts of PRINT and INPUT. Lines run in the order of the file, and their numbers
+//   must go up.
+
+import Kernel.Hw as Hw
+
+// the services, by their number in the table
+let Putc: I64 = 0
+let PrintNum: I64 = 1
+let PrintStr: I64 = 2
+let Input: I64 = 3
+let Inkey: I64 = 4
+let Sleep: I64 = 5
+let Peek: I64 = 6
+let Poke: I64 = 7
+let Rnd: I64 = 8
+let Sys: I64 = 9
+let Cls: I64 = 10
+let Color: I64 = 11
+let Pset: I64 = 12
+let Rect: I64 = 13
+let Beep: I64 = 14
+let Alloc: I64 = 15
+let Fail: I64 = 16
+let Poll: I64 = 17
+
+// where the data of a program is in the frame (slot k is at rbp - 32 - 8k)
+let LimitBase: I64 = 26
+let StepBase: I64 = 52
+let ArrBase: I64 = 78
+let SizeBase: I64 = 104
+let CallDepth: I64 = 130
+let Slots: I64 = 131
+
+let CodeMax: I64 = 250000
+
+// ---- errors ----
+fn fail(id: I64) {
+    if (Hw.Get(Hw.SBErr) == 0) {
+        Hw.Set(Hw.SBErr, id)
+        Hw.Set(Hw.SBErrLine, Hw.Get(Hw.SBLine))
+    }
+}
+
+fn failed() -> Bool {
+    Hw.Get(Hw.SBErr) != 0
+}
+
+fn ErrorText() -> String {
+    let id: I64 = Hw.Get(Hw.SBErr)
+    if (id == 1) { return "syntax error" }
+    if (id == 2) { return "a line starts with its number" }
+    if (id == 3) { return "line numbers must go up (1 to 9999)" }
+    if (id == 4) { return "too many jumps" }
+    if (id == 5) { return "the program is too big" }
+    if (id == 6) { return "there is no such line to jump to" }
+    if (id == 7) { return "NEXT without FOR" }
+    if (id == 8) { return "FOR without NEXT" }
+    if (id == 9) { return "too many FOR loops inside each other (16)" }
+    if (id == 10) { return "unknown name (a variable is one letter A to Z)" }
+    if (id == 11) { return "a ) is missing" }
+    if (id == 12) { return "a = is missing" }
+    if (id == 13) { return "not a good number" }
+    if (id == 14) { return "the text has no closing quote" }
+    if (id == 15) { return "a , is missing" }
+    if (id == 16) { return "a variable (A to Z) is expected" }
+    if (id == 17) { return "TO is missing" }
+    if (id == 18) { return "a ( is missing" }
+    if (id == 19) { return "THEN is missing" }
+    "error"
+}
+
+fn ErrorLine() -> I64 {
+    Hw.Get(Hw.SBErrLine)
+}
+
+// ---- writing the code ----
+fn jit() -> I64 {
+    Hw.ZvJit().Address().ToI64Wrap()
+}
+
+// Where the executable memory is.
+fn JitAddr() -> I64 {
+    jit()
+}
+
+fn here() -> I64 {
+    Hw.Get(Hw.SBCode)
+}
+
+fn emit(b: I64) {
+    let p: I64 = here()
+    if (p >= CodeMax) {
+        fail(5)
+        return
+    }
+    Hw.Wr8(jit() + p, b & 255)
+    Hw.Set(Hw.SBCode, p + 1)
+}
+
+fn emit32(v: I64) {
+    emit(v)
+    emit(Hw.Shr(v, 8))
+    emit(Hw.Shr(v, 16))
+    emit(Hw.Shr(v, 24))
+}
+
+fn emit64(v: I64) {
+    emit32(v)
+    emit32(Hw.Shr(v, 32))
+}
+
+// Makes the 4 bytes at `at` the distance from the end of that field to `target`.
+fn patch(at: I64, target: I64) {
+    let v: I64 = target - (at + 4)
+    let p: I64 = jit() + at
+    Hw.Wr8(p, v & 255)
+    Hw.Wr8(p + 1, Hw.Shr(v, 8) & 255)
+    Hw.Wr8(p + 2, Hw.Shr(v, 16) & 255)
+    Hw.Wr8(p + 3, Hw.Shr(v, 24) & 255)
+}
+
+fn disp(slot: I64) -> I64 {
+    0 - 32 - 8 * slot
+}
+
+// ---- instructions ----
+fn pushRax() { emit(0x50) }
+fn popRax() { emit(0x58) }
+fn movRcxRax() {
+    emit(0x48)
+    emit(0x89)
+    emit(0xC1)
+}
+
+fn loadSlot(slot: I64) {          // mov rax, [rbp+disp]
+    emit(0x48)
+    emit(0x8B)
+    emit(0x85)
+    emit32(disp(slot))
+}
+
+fn storeSlot(slot: I64) {         // mov [rbp+disp], rax
+    emit(0x48)
+    emit(0x89)
+    emit(0x85)
+    emit32(disp(slot))
+}
+
+fn loadRcx(slot: I64) {           // mov rcx, [rbp+disp]
+    emit(0x48)
+    emit(0x8B)
+    emit(0x8D)
+    emit32(disp(slot))
+}
+
+fn loadRdx(slot: I64) {           // mov rdx, [rbp+disp]
+    emit(0x48)
+    emit(0x8B)
+    emit(0x95)
+    emit32(disp(slot))
+}
+
+fn movImm(v: I64) {               // mov rax, imm
+    if (v >= 0 - 2147483648 && v <= 2147483647) {
+        emit(0x48)
+        emit(0xC7)
+        emit(0xC0)
+        emit32(v)
+    } else {
+        emit(0x48)
+        emit(0xB8)
+        emit64(v)
+    }
+}
+
+fn movEdi(v: I64) {
+    emit(0xBF)
+    emit32(v)
+}
+
+fn movEsi(v: I64) {
+    emit(0xBE)
+    emit32(v)
+}
+
+// call [r15 + 8 * n], with the stack aligned to 16 bytes as C wants it
+fn callApi(n: I64) {
+    emit(0x49)                    // mov r14, rsp
+    emit(0x89)
+    emit(0xE6)
+    emit(0x48)                    // and rsp, -16
+    emit(0x83)
+    emit(0xE4)
+    emit(0xF0)
+    emit(0x41)                    // call [r15 + disp32]
+    emit(0xFF)
+    emit(0x97)
+    emit32(n * 8)
+    emit(0x4C)                    // mov rsp, r14
+    emit(0x89)
+    emit(0xF4)
+}
+
+// The registers of the arguments, from the last: the values were pushed in order.
+fn popArgs(n: I64) {
+    mut k: I64 = n - 1
+    while (k >= 0) {
+        if (k == 0) { emit(0x5F) }
+        else if (k == 1) { emit(0x5E) }
+        else if (k == 2) { emit(0x5A) }
+        else if (k == 3) { emit(0x59) }
+        else {
+            emit(0x41)
+            emit(0x58)
+        }
+        k -= 1
+    }
+}
+
+fn epilogue() {
+    emit(0x31)                    // xor eax, eax
+    emit(0xC0)
+    emit(0x48)                    // lea rsp, [rbp-24]
+    emit(0x8D)
+    emit(0x65)
+    emit(0xE8)
+    emit(0x5B)                    // pop rbx
+    emit(0x41)                    // pop r15
+    emit(0x5F)
+    emit(0x41)                    // pop r14
+    emit(0x5E)
+    emit(0x5D)                    // pop rbp
+    emit(0xC3)                    // ret
+}
+
+fn prologue() {
+    emit(0x55)                    // push rbp
+    emit(0x48)                    // mov rbp, rsp
+    emit(0x89)
+    emit(0xE5)
+    emit(0x41)                    // push r14
+    emit(0x56)
+    emit(0x41)                    // push r15
+    emit(0x57)
+    emit(0x53)                    // push rbx
+    emit(0x49)                    // mov r15, rdi
+    emit(0x89)
+    emit(0xFF)
+    emit(0x48)                    // sub rsp, 1088
+    emit(0x81)
+    emit(0xEC)
+    emit32(1088)
+    emit(0xFC)                    // cld
+    emit(0x48)                    // lea rdi, [rbp - 1072]
+    emit(0x8D)
+    emit(0xBD)
+    emit32(disp(Slots - 1))
+    emit(0xB9)                    // mov ecx, 131
+    emit32(Slots)
+    emit(0x31)                    // xor eax, eax
+    emit(0xC0)
+    emit(0xF3)                    // rep stosq
+    emit(0x48)
+    emit(0xAB)
+}
+
+// ---- jumps that wait for their target ----
+// target > 0: a line number; -1, -2, -3: the stubs of the errors
+fn addFix(at: I64, target: I64) {
+    let n: I64 = Hw.Get(Hw.SBFix)
+    if (n >= 4096) {
+        fail(4)
+        return
+    }
+    let p: I64 = Hw.Arena() + Hw.OffFix + n * 8
+    Hw.Wr32(p, at)
+    Hw.Wr32(p + 4, target & 0xFFFFFFFF)
+    Hw.Set(Hw.SBFix, n + 1)
+}
+
+fn jmpTo(target: I64) {
+    emit(0xE9)
+    addFix(here(), target)
+    emit32(0)
+}
+
+// jcc rel32 (the second byte of 0F 8x) to a stub
+fn jccTo(cc: I64, target: I64) {
+    emit(0x0F)
+    emit(cc)
+    addFix(here(), target)
+    emit32(0)
+}
+
+// ---- reading the text ----
+fn pos() -> I64 {
+    Hw.Get(Hw.SBPos)
+}
+
+fn cur() -> I64 {
+    if (pos() >= Hw.Get(Hw.SBEnd)) { return 0 }
+    Hw.Rd8(pos())
+}
+
+fn at(i: I64) -> I64 {
+    if (pos() + i >= Hw.Get(Hw.SBEnd)) { return 0 }
+    Hw.Rd8(pos() + i)
+}
+
+fn adv(n: I64) {
+    Hw.Set(Hw.SBPos, pos() + n)
+}
+
+fn upper(b: I64) -> I64 {
+    if (b >= 97 && b <= 122) { b - 32 } else { b }
+}
+
+fn isDigit(b: I64) -> Bool {
+    b >= 48 && b <= 57
+}
+
+fn isAlpha(b: I64) -> Bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+fn isAlnum(b: I64) -> Bool {
+    isAlpha(b) || isDigit(b)
+}
+
+fn skip() {
+    while (cur() == 32 || cur() == 9 || cur() == 13) {
+        adv(1)
+    }
+}
+
+// the end of the line (or of the text)
+fn eol() -> Bool {
+    skip()
+    cur() == 0 || cur() == 10
+}
+
+// Is the word here (in any case, as a whole word)?
+fn peekKw(word: String) -> Bool {
+    skip()
+    mut i: I64 = 0
+    while (i < word.Len()) {
+        if (upper(at(i)) != word.ByteAt(i).ToI64Wrap()) { return false }
+        i += 1
+    }
+    !isAlnum(at(word.Len()))
+}
+
+fn kw(word: String) -> Bool {
+    if (peekKw(word)) {
+        adv(word.Len())
+        return true
+    }
+    false
+}
+
+fn eat(c: I64) -> Bool {
+    skip()
+    if (cur() == c) {
+        adv(1)
+        return true
+    }
+    false
+}
+
+fn expect(c: I64, err: I64) {
+    if (!eat(c)) { fail(err) }
+}
+
+// The letter of a variable, A to Z, as 0 to 25; -1 if none (nothing is consumed).
+fn varIndex() -> I64 {
+    skip()
+    let c: I64 = upper(cur())
+    if (c >= 65 && c <= 90 && !isAlnum(at(1))) { return c - 65 }
+    -1
+}
+
+// ---- expressions: the value is left in rax ----
+fn number() {
+    mut v: I64 = 0
+    mut n: I64 = 0
+    if (cur() == 48 && upper(at(1)) == 88) {
+        adv(2)
+        while (n < 16) {
+            let c: I64 = upper(cur())
+            let d: I64 = if (isDigit(c)) { c - 48 } else if (c >= 65 && c <= 70) { c - 55 } else { -1 }
+            if (d < 0) { break }
+            v = Hw.Shl(v, 4) | d
+            n += 1
+            adv(1)
+        }
+    } else if (cur() == 38 && upper(at(1)) == 72) {
+        adv(2)
+        while (n < 16) {
+            let c: I64 = upper(cur())
+            let d: I64 = if (isDigit(c)) { c - 48 } else if (c >= 65 && c <= 70) { c - 55 } else { -1 }
+            if (d < 0) { break }
+            v = Hw.Shl(v, 4) | d
+            n += 1
+            adv(1)
+        }
+    } else {
+        while (isDigit(cur())) {
+            let d: I64 = cur() - 48
+            if (v > (9223372036854775807 - d) / 10) {
+                fail(13)
+                return
+            }
+            v = v * 10 + d
+            n += 1
+            adv(1)
+        }
+    }
+    if (n == 0) { fail(13) }
+    movImm(v)
+}
+
+// A name made of letters and digits: where it starts and how long it is.
+fn nameLen() -> I64 {
+    mut n: I64 = 0
+    while (isAlnum(at(n))) {
+        n += 1
+    }
+    n
+}
+
+fn nameIs(word: String, len: I64) -> Bool {
+    if (word.Len() != len) { return false }
+    mut i: I64 = 0
+    while (i < len) {
+        if (upper(at(i)) != word.ByteAt(i).ToI64Wrap()) { return false }
+        i += 1
+    }
+    true
+}
+
+// An index in the array of the letter v, checked against its size, left in rax (the base in rcx).
+fn arrayIndex(v: I64) {
+    // rax = the index
+    loadRcx(SizeBase + v)
+    emit(0x48)                    // cmp rax, rcx
+    emit(0x39)
+    emit(0xC8)
+    jccTo(0x83, -2)               // jae: the index is not below the size (a negative one counts as big)
+    loadRcx(ArrBase + v)
+}
+
+fn parsePrimary() {
+    skip()
+    let c: I64 = cur()
+    if (isDigit(c) || (c == 38 && upper(at(1)) == 72)) {
+        number()
+        return
+    }
+    if (c == 40) {
+        adv(1)
+        parseExpr()
+        expect(41, 11)
+        return
+    }
+    if (!isAlpha(c)) {
+        fail(1)
+        return
+    }
+    let len: I64 = nameLen()
+    if (len == 1) {
+        let v: I64 = upper(c) - 65
+        adv(1)
+        skip()
+        if (cur() == 40) {
+            adv(1)
+            parseExpr()
+            expect(41, 11)
+            arrayIndex(v)
+            emit(0x48)            // mov rax, [rcx + rax*8]
+            emit(0x8B)
+            emit(0x04)
+            emit(0xC1)
+        } else {
+            loadSlot(v)
+        }
+        return
+    }
+    if (nameIs("ABS", len)) {
+        adv(len)
+        expect(40, 18)
+        parseExpr()
+        expect(41, 11)
+        emit(0x48)                // cqo
+        emit(0x99)
+        emit(0x48)                // xor rax, rdx
+        emit(0x31)
+        emit(0xD0)
+        emit(0x48)                // sub rax, rdx
+        emit(0x29)
+        emit(0xD0)
+        return
+    }
+    if (nameIs("RND", len) || nameIs("PEEK", len) || nameIs("SYS", len)) {
+        let which: I64 = if (nameIs("RND", len)) { Rnd } else if (nameIs("PEEK", len)) { Peek } else { Sys }
+        adv(len)
+        expect(40, 18)
+        parseExpr()
+        expect(41, 11)
+        emit(0x48)                // mov rdi, rax
+        emit(0x89)
+        emit(0xC7)
+        callApi(which)
+        return
+    }
+    if (nameIs("INKEY", len)) {
+        adv(len)
+        if (eat(40)) { expect(41, 11) }
+        callApi(Inkey)
+        return
+    }
+    if (nameIs("TICKS", len)) {
+        adv(len)
+        if (eat(40)) { expect(41, 11) }
+        movEdi(5)
+        callApi(Sys)
+        return
+    }
+    fail(10)
+}
+
+fn parseUnary() {
+    skip()
+    if (cur() == 45) {
+        adv(1)
+        parseUnary()
+        emit(0x48)                // neg rax
+        emit(0xF7)
+        emit(0xD8)
+        return
+    }
+    parsePrimary()
+}
+
+fn parseMul() {
+    parseUnary()
+    while (!failed()) {
+        skip()
+        let c: I64 = cur()
+        if (c == 42) {
+            adv(1)
+            pushRax()
+            parseUnary()
+            movRcxRax()
+            popRax()
+            emit(0x48)            // imul rax, rcx
+            emit(0x0F)
+            emit(0xAF)
+            emit(0xC1)
+        } else if (c == 47 || peekKw("MOD")) {
+            let isMod: Bool = c != 47
+            if (isMod) { adv(3) } else { adv(1) }
+            pushRax()
+            parseUnary()
+            movRcxRax()
+            popRax()
+            emit(0x48)            // test rcx, rcx
+            emit(0x85)
+            emit(0xC9)
+            jccTo(0x84, -1)       // jz: division by zero
+            emit(0x48)            // cqo
+            emit(0x99)
+            emit(0x48)            // idiv rcx
+            emit(0xF7)
+            emit(0xF9)
+            if (isMod) {
+                emit(0x48)        // mov rax, rdx
+                emit(0x89)
+                emit(0xD0)
+            }
+        } else {
+            break
+        }
+    }
+}
+
+fn parseAdd() {
+    parseMul()
+    while (!failed()) {
+        skip()
+        let c: I64 = cur()
+        if (c == 43 || c == 45) {
+            adv(1)
+            pushRax()
+            parseMul()
+            movRcxRax()
+            popRax()
+            emit(0x48)
+            emit(if (c == 43) { 0x01 } else { 0x29 })    // add / sub rax, rcx
+            emit(0xC8)
+        } else {
+            break
+        }
+    }
+}
+
+// = <> < > <= >= : -1 if true, 0 if not
+fn parseCmp() {
+    parseAdd()
+    skip()
+    let c: I64 = cur()
+    if (c != 60 && c != 62 && c != 61) { return }
+    // the code of setcc: e 0x94, ne 0x95, l 0x9C, ge 0x9D, le 0x9E, g 0x9F
+    mut cc: I64 = 0x94
+    if (c == 61) {
+        adv(1)
+        cc = 0x94
+    } else if (c == 60) {
+        if (at(1) == 62) {
+            adv(2)
+            cc = 0x95
+        } else if (at(1) == 61) {
+            adv(2)
+            cc = 0x9E
+        } else {
+            adv(1)
+            cc = 0x9C
+        }
+    } else {
+        if (at(1) == 61) {
+            adv(2)
+            cc = 0x9D
+        } else {
+            adv(1)
+            cc = 0x9F
+        }
+    }
+    pushRax()
+    parseAdd()
+    movRcxRax()
+    popRax()
+    emit(0x48)                    // cmp rax, rcx
+    emit(0x39)
+    emit(0xC8)
+    emit(0x0F)                    // setcc al
+    emit(cc)
+    emit(0xC0)
+    emit(0x0F)                    // movzx eax, al
+    emit(0xB6)
+    emit(0xC0)
+    emit(0x48)                    // neg rax
+    emit(0xF7)
+    emit(0xD8)
+}
+
+fn parseNot() {
+    if (kw("NOT")) {
+        parseNot()
+        emit(0x48)                // not rax
+        emit(0xF7)
+        emit(0xD0)
+        return
+    }
+    parseCmp()
+}
+
+fn parseAnd() {
+    parseNot()
+    while (!failed() && kw("AND")) {
+        pushRax()
+        parseNot()
+        movRcxRax()
+        popRax()
+        emit(0x48)                // and rax, rcx
+        emit(0x21)
+        emit(0xC8)
+    }
+}
+
+fn parseExpr() {
+    parseAnd()
+    while (!failed() && kw("OR")) {
+        pushRax()
+        parseAnd()
+        movRcxRax()
+        popRax()
+        emit(0x48)                // or rax, rcx
+        emit(0x09)
+        emit(0xC8)
+    }
+}
+
+// ---- statements ----
+// A line number after GOTO, GOSUB, THEN, ELSE.
+fn lineNumber() -> I64 {
+    skip()
+    mut v: I64 = 0
+    mut n: I64 = 0
+    while (isDigit(cur()) && n < 6) {
+        v = v * 10 + cur() - 48
+        n += 1
+        adv(1)
+    }
+    if (n == 0 || v < 1 || v > 9999) {
+        fail(13)
+        return 0
+    }
+    v
+}
+
+fn pollCall() {
+    callApi(Poll)
+}
+
+// GOTO n: a jump back polls for Ctrl-C first
+fn gotoLine(n: I64) {
+    if (n <= Hw.Get(Hw.SBLine)) { pollCall() }
+    jmpTo(n)
+}
+
+// A text between quotes, printed.
+fn printText() {
+    adv(1)
+    let start: I64 = pos()
+    mut n: I64 = 0
+    while (cur() != 34 && cur() != 0 && cur() != 10) {
+        n += 1
+        adv(1)
+    }
+    if (cur() != 34) {
+        fail(14)
+        return
+    }
+    adv(1)
+    if (n == 0) { return }
+    emit(0xE9)                    // jmp over the text
+    emit32(n)
+    mut i: I64 = 0
+    while (i < n) {
+        emit(Hw.Rd8(start + i))
+        i += 1
+    }
+    emit(0x48)                    // lea rdi, [rip - (n + 7)]
+    emit(0x8D)
+    emit(0x3D)
+    emit32(0 - (n + 7))
+    movEsi(n)
+    callApi(PrintStr)
+}
+
+fn printNewline() {
+    movEdi(10)
+    callApi(Putc)
+}
+
+fn stmtPrint() {
+    mut trailing: Bool = false
+    while (!failed()) {
+        skip()
+        if (eol() || cur() == 58 || peekKw("ELSE")) { break }
+        if (cur() == 34) {
+            printText()
+        } else {
+            parseExpr()
+            emit(0x48)            // mov rdi, rax
+            emit(0x89)
+            emit(0xC7)
+            callApi(PrintNum)
+        }
+        trailing = false
+        skip()
+        if (cur() == 59) {
+            adv(1)
+            trailing = true
+        } else if (cur() == 44) {
+            adv(1)
+            movEdi(9)
+            callApi(Putc)
+            trailing = true
+        } else {
+            break
+        }
+    }
+    if (!trailing) { printNewline() }
+}
+
+fn stmtInput() {
+    skip()
+    if (cur() == 34) {
+        printText()
+        skip()
+        if (cur() == 59 || cur() == 44) { adv(1) }
+    }
+    let v: I64 = varIndex()
+    if (v < 0) {
+        fail(16)
+        return
+    }
+    adv(1)
+    callApi(Input)
+    storeSlot(v)
+}
+
+fn stmtFor() {
+    let v: I64 = varIndex()
+    if (v < 0) {
+        fail(16)
+        return
+    }
+    adv(1)
+    expect(61, 12)
+    parseExpr()
+    storeSlot(v)
+    if (!kw("TO")) {
+        fail(17)
+        return
+    }
+    parseExpr()
+    storeSlot(LimitBase + v)
+    if (kw("STEP")) {
+        parseExpr()
+    } else {
+        movImm(1)
+    }
+    storeSlot(StepBase + v)
+    let depth: I64 = Hw.Get(Hw.SBFor)
+    if (depth >= 16) {
+        fail(9)
+        return
+    }
+    Hw.Wr64(Hw.Arena() + Hw.OffMisc + depth * 16, v)
+    Hw.Wr64(Hw.Arena() + Hw.OffMisc + depth * 16 + 8, here())
+    Hw.Set(Hw.SBFor, depth + 1)
+    pollCall()
+}
+
+fn stmtNext() {
+    let depth: I64 = Hw.Get(Hw.SBFor)
+    if (depth == 0) {
+        fail(7)
+        return
+    }
+    let named: I64 = varIndex()
+    if (named >= 0) { adv(1) }
+    let v: I64 = Hw.Rd64(Hw.Arena() + Hw.OffMisc + (depth - 1) * 16)
+    let top: I64 = Hw.Rd64(Hw.Arena() + Hw.OffMisc + (depth - 1) * 16 + 8)
+    if (named >= 0 && named != v) {
+        fail(7)
+        return
+    }
+    Hw.Set(Hw.SBFor, depth - 1)
+    loadSlot(v)
+    loadRcx(StepBase + v)
+    emit(0x48)                    // add rax, rcx
+    emit(0x01)
+    emit(0xC8)
+    storeSlot(v)
+    loadRdx(LimitBase + v)
+    emit(0x48)                    // test rcx, rcx
+    emit(0x85)
+    emit(0xC9)
+    emit(0x0F)                    // jl negative
+    emit(0x8C)
+    let toNeg: I64 = here()
+    emit32(0)
+    emit(0x48)                    // cmp rax, rdx
+    emit(0x39)
+    emit(0xD0)
+    emit(0x0F)                    // jle top
+    emit(0x8E)
+    emit32(top - (here() + 4))
+    emit(0xE9)                    // jmp done
+    let toDone: I64 = here()
+    emit32(0)
+    patch(toNeg, here())
+    emit(0x48)                    // cmp rax, rdx
+    emit(0x39)
+    emit(0xD0)
+    emit(0x0F)                    // jge top
+    emit(0x8D)
+    emit32(top - (here() + 4))
+    patch(toDone, here())
+}
+
+fn stmtDim() {
+    while (!failed()) {
+        let v: I64 = varIndex()
+        if (v < 0) {
+            fail(16)
+            return
+        }
+        adv(1)
+        expect(40, 18)
+        parseExpr()
+        expect(41, 11)
+        emit(0x48)                // add rax, 1
+        emit(0x83)
+        emit(0xC0)
+        emit(0x01)
+        storeSlot(SizeBase + v)
+        emit(0x48)                // mov rdi, rax
+        emit(0x89)
+        emit(0xC7)
+        callApi(Alloc)
+        storeSlot(ArrBase + v)
+        if (!eat(44)) { break }
+    }
+}
+
+// n expressions separated by commas, each pushed; then popped into the registers of the arguments.
+fn args(n: I64) {
+    mut k: I64 = 0
+    while (k < n && !failed()) {
+        if (k > 0) { expect(44, 15) }
+        parseExpr()
+        pushRax()
+        k += 1
+    }
+    popArgs(n)
+}
+
+// One statement. IF may hold more statements.
+fn stmt() {
+    skip()
+    if (kw("REM") || cur() == 39) {
+        while (cur() != 0 && cur() != 10) {
+            adv(1)
+        }
+        return
+    }
+    if (kw("PRINT") || cur() == 63) {
+        if (cur() == 63) { adv(1) }
+        stmtPrint()
+        return
+    }
+    if (kw("LET")) {
+        stmtAssign()
+        return
+    }
+    if (kw("INPUT")) {
+        stmtInput()
+        return
+    }
+    if (kw("IF")) {
+        stmtIf()
+        return
+    }
+    if (kw("GOTO")) {
+        gotoLine(lineNumber())
+        return
+    }
+    if (kw("GOSUB")) {
+        let n: I64 = lineNumber()
+        loadSlot(CallDepth)
+        emit(0x48)                // add rax, 1
+        emit(0x83)
+        emit(0xC0)
+        emit(0x01)
+        storeSlot(CallDepth)
+        emit(0xE8)                // call line
+        addFix(here(), n)
+        emit32(0)
+        return
+    }
+    if (kw("RETURN")) {
+        loadSlot(CallDepth)
+        emit(0x48)                // test rax, rax
+        emit(0x85)
+        emit(0xC0)
+        jccTo(0x84, -3)           // jz: nothing to return to
+        emit(0x48)                // sub rax, 1
+        emit(0x83)
+        emit(0xE8)
+        emit(0x01)
+        storeSlot(CallDepth)
+        emit(0xC3)                // ret
+        return
+    }
+    if (kw("FOR")) {
+        stmtFor()
+        return
+    }
+    if (kw("NEXT")) {
+        stmtNext()
+        return
+    }
+    if (kw("END") || kw("STOP")) {
+        epilogue()
+        return
+    }
+    if (kw("DIM")) {
+        stmtDim()
+        return
+    }
+    if (kw("CLS")) {
+        callApi(Cls)
+        return
+    }
+    if (kw("COLOR")) {
+        parseExpr()
+        emit(0x48)                // mov rdi, rax
+        emit(0x89)
+        emit(0xC7)
+        callApi(Color)
+        return
+    }
+    if (kw("SLEEP")) {
+        parseExpr()
+        emit(0x48)                // mov rdi, rax
+        emit(0x89)
+        emit(0xC7)
+        callApi(Sleep)
+        return
+    }
+    if (kw("POKE")) {
+        args(2)
+        callApi(Poke)
+        return
+    }
+    if (kw("PSET")) {
+        args(3)
+        callApi(Pset)
+        return
+    }
+    if (kw("RECT")) {
+        args(5)
+        callApi(Rect)
+        return
+    }
+    if (kw("BEEP")) {
+        args(2)
+        callApi(Beep)
+        return
+    }
+    stmtAssign()
+}
+
+// V = expression, or A(i) = expression
+fn stmtAssign() {
+    let v: I64 = varIndex()
+    if (v < 0) {
+        // a name followed by ( : an array
+        skip()
+        let c: I64 = upper(cur())
+        if (c >= 65 && c <= 90 && nameLen() == 1) {
+            let a: I64 = c - 65
+            adv(1)
+            skip()
+            if (cur() == 40) {
+                adv(1)
+                parseExpr()
+                expect(41, 11)
+                pushRax()
+                expect(61, 12)
+                parseExpr()
+                emit(0x48)        // mov rdx, rax
+                emit(0x89)
+                emit(0xC2)
+                popRax()
+                arrayIndex(a)
+                emit(0x48)        // mov [rcx + rax*8], rdx
+                emit(0x89)
+                emit(0x14)
+                emit(0xC1)
+                return
+            }
+        }
+        fail(1)
+        return
+    }
+    adv(1)
+    skip()
+    if (cur() == 40) {
+        // A(i) = ...
+        adv(1)
+        parseExpr()
+        expect(41, 11)
+        pushRax()
+        expect(61, 12)
+        parseExpr()
+        emit(0x48)                // mov rdx, rax
+        emit(0x89)
+        emit(0xC2)
+        popRax()
+        arrayIndex(v)
+        emit(0x48)                // mov [rcx + rax*8], rdx
+        emit(0x89)
+        emit(0x14)
+        emit(0xC1)
+        return
+    }
+    expect(61, 12)
+    parseExpr()
+    storeSlot(v)
+}
+
+// What follows THEN or ELSE: a line number (a jump) or statements to the end of the line (or to ELSE).
+fn branch(stopAtElse: Bool) {
+    skip()
+    if (isDigit(cur())) {
+        gotoLine(lineNumber())
+        return
+    }
+    while (!failed()) {
+        skip()
+        if (eol()) { break }
+        if (cur() == 58) {
+            adv(1)
+            continue
+        }
+        if (stopAtElse && peekKw("ELSE")) { break }
+        stmt()
+    }
+}
+
+fn stmtIf() {
+    parseExpr()
+    if (!kw("THEN")) {
+        fail(19)
+        return
+    }
+    emit(0x48)                    // test rax, rax
+    emit(0x85)
+    emit(0xC0)
+    emit(0x0F)                    // jz else
+    emit(0x84)
+    let toElse: I64 = here()
+    emit32(0)
+    branch(true)
+    if (kw("ELSE")) {
+        emit(0xE9)                // jmp end
+        let toEnd: I64 = here()
+        emit32(0)
+        patch(toElse, here())
+        branch(false)
+        patch(toEnd, here())
+    } else {
+        patch(toElse, here())
+    }
+}
+
+// ---- the program ----
+fn stub(code: I64) -> I64 {
+    let p: I64 = here()
+    movEdi(code)
+    callApi(Fail)
+    p
+}
+
+fn resolve() {
+    let n: I64 = Hw.Get(Hw.SBFix)
+    let tab: I64 = Hw.Arena() + Hw.OffLines
+    mut i: I64 = 0
+    while (i < n && !failed()) {
+        let p: I64 = Hw.Arena() + Hw.OffFix + i * 8
+        let at: I64 = Hw.Rd32(p)
+        mut t: I64 = Hw.Rd32(p + 4)
+        if (t >= 2147483648) { t = t - 4294967296 }
+        if (t > 0) {
+            let dst: I64 = Hw.Rd32(tab + t * 4)
+            if (dst == 0) {
+                Hw.Set(Hw.SBLine, t)
+                fail(6)
+                return
+            }
+            patch(at, dst)
+        } else if (t == -1) {
+            patch(at, Hw.Get(Hw.SBStubDiv))
+        } else if (t == -2) {
+            patch(at, Hw.Get(Hw.SBStubSub))
+        } else {
+            patch(at, Hw.Get(Hw.SBStubRet))
+        }
+        i += 1
+    }
+}
+
+// Compiles the `len` bytes of text at `src`. The code is at the start of the executable memory. Returns its size,
+// or -1 (ErrorText() and ErrorLine() say what and where).
+fn Compile(src: I64, len: I64) -> I64 {
+    Hw.Set(Hw.SBPos, src)
+    Hw.Set(Hw.SBEnd, src + len)
+    Hw.Set(Hw.SBLine, 0)
+    Hw.Set(Hw.SBErr, 0)
+    Hw.Set(Hw.SBErrLine, 0)
+    Hw.Set(Hw.SBCode, 0)
+    Hw.Set(Hw.SBFor, 0)
+    Hw.Set(Hw.SBLast, 0)
+    Hw.Set(Hw.SBFix, 0)
+    let tab: I64 = Hw.Arena() + Hw.OffLines
+    mut i: I64 = 0
+    while (i < 10000) {
+        Hw.Wr32(tab + i * 4, 0)
+        i += 1
+    }
+    prologue()
+    while (!failed() && pos() < src + len) {
+        skip()
+        if (cur() == 10) {
+            adv(1)
+            continue
+        }
+        if (cur() == 0) { break }
+        // the number of the line
+        mut n: I64 = 0
+        mut digits: I64 = 0
+        while (isDigit(cur()) && digits < 6) {
+            n = n * 10 + cur() - 48
+            digits += 1
+            adv(1)
+        }
+        if (digits == 0) {
+            fail(2)
+            break
+        }
+        if (n < 1 || n > 9999 || n <= Hw.Get(Hw.SBLast)) {
+            Hw.Set(Hw.SBLine, n)
+            fail(3)
+            break
+        }
+        Hw.Set(Hw.SBLine, n)
+        Hw.Set(Hw.SBLast, n)
+        Hw.Wr32(tab + n * 4, here())
+        // its statements
+        while (!failed()) {
+            skip()
+            if (eol()) { break }
+            if (cur() == 58) {
+                adv(1)
+                continue
+            }
+            stmt()
+            if (failed()) { break }
+            skip()
+            if (!eol() && cur() != 58) {
+                fail(1)
+                break
+            }
+        }
+    }
+    if (!failed() && Hw.Get(Hw.SBFor) != 0) {
+        Hw.Set(Hw.SBLine, Hw.Get(Hw.SBLast))
+        fail(8)
+    }
+    if (failed()) { return -1 }
+    epilogue()
+    Hw.Set(Hw.SBStubDiv, stub(2))
+    Hw.Set(Hw.SBStubSub, stub(1))
+    Hw.Set(Hw.SBStubRet, stub(4))
+    if (failed()) { return -1 }
+    resolve()
+    if (failed()) { return -1 }
+    here()
+}
