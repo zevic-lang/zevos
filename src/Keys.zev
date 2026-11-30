@@ -42,8 +42,10 @@ fn Scancode(sc: I64) {
         return
     }
     if (ext) {
-        // the arrow keys are not used yet; Delete is Backspace
-        if (code == 0x53) { push(8) }
+        // Up and Down are the codes 1 and 2 (the shell keeps a history); Delete is Backspace
+        if (code == 0x48) { push(1) }
+        else if (code == 0x50) { push(2) }
+        else if (code == 0x53) { push(8) }
         return
     }
     if (code == 0x01) { push(27) }

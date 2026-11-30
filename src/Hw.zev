@@ -17,6 +17,11 @@ extern "C" {
     fn ZvHlt() = "zv_hlt"
     fn ZvCs() -> CInt = "zv_cs"
     fn ZvCr2() -> CLongLong = "zv_cr2"
+    fn ZvCr0() -> CLongLong = "zv_cr0"
+    fn ZvCr3() -> CLongLong = "zv_cr3"
+    fn ZvCr4() -> CLongLong = "zv_cr4"
+    fn ZvRflags() -> CLongLong = "zv_rflags"
+    fn ZvRsp() -> CLongLong = "zv_rsp"
     fn ZvLidt(base: CLongLong, limit: CInt) = "zv_lidt"
     fn ZvTrap() = "zv_trap"
     fn ZvUd() = "zv_ud"
@@ -38,6 +43,7 @@ let OffDir: I64 = 8192 // the directory of the disk (1024 bytes)
 let OffSector: I64 = 9216 // one sector (512 bytes)
 let OffFile: I64 = 16384 // a file being read or written (up to 64 KiB)
 let FileMax: I64 = 65536
+let OffHist: I64 = 100000 // the last 8 lines typed (256 bytes each, 0 at the end)
 
 // ---- slots of the state ----
 let SFbAddr: I64 = 0
@@ -63,6 +69,11 @@ let SMounted: I64 = 19
 let SHhdm: I64 = 20
 let SExtended: I64 = 21 // 1 after 0xE0 of the keyboard
 let SFaults: I64 = 22
+let SHistCount: I64 = 27 // lines in the history
+let SHistPos: I64 = 28 // 0, or how far back the arrow keys went
+let SCalcPos: I64 = 40 // the calculator: where it reads, where the text ends, and whether it failed
+let SCalcEnd: I64 = 41
+let SCalcErr: I64 = 42
 
 fn Arena() -> I64 {
     ZvArena().Address().ToI64Wrap()

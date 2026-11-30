@@ -1,0 +1,220 @@
+module Kernel.Calc
+
+// The calculator of the shell: integers with + - * / % & | ^ ~ << >> and parentheses, in decimal or 0x hex.
+// It reads the text of the line by address (there is no heap) and keeps its place in the slots of the state.
+// 64 bits with a check: a result that does not fit is an error, not a wrong number.
+
+import Kernel.Hw as Hw
+
+let Max: I64 = 9223372036854775807
+
+fn pos() -> I64 {
+    Hw.Get(Hw.SCalcPos)
+}
+
+fn peek() -> I64 {
+    if (pos() >= Hw.Get(Hw.SCalcEnd)) { return 0 }
+    Hw.Rd8(pos())
+}
+
+fn fail() {
+    Hw.Set(Hw.SCalcErr, 1)
+}
+
+fn failed() -> Bool {
+    Hw.Get(Hw.SCalcErr) != 0
+}
+
+fn skip() {
+    while (pos() < Hw.Get(Hw.SCalcEnd) && Hw.Rd8(pos()) == 32) {
+        Hw.Set(Hw.SCalcPos, pos() + 1)
+    }
+}
+
+fn eat(c: I64) -> Bool {
+    skip()
+    if (peek() == c) {
+        Hw.Set(Hw.SCalcPos, pos() + 1)
+        return true
+    }
+    false
+}
+
+// Two of the same character in a row, for << and >>.
+fn eat2(c: I64) -> Bool {
+    skip()
+    if (peek() == c && pos() + 1 < Hw.Get(Hw.SCalcEnd) && Hw.Rd8(pos() + 1) == c) {
+        Hw.Set(Hw.SCalcPos, pos() + 2)
+        return true
+    }
+    false
+}
+
+fn digitOf(b: I64) -> I64 {
+    if (b >= 48 && b <= 57) { return b - 48 }
+    if (b >= 97 && b <= 102) { return b - 87 }
+    if (b >= 65 && b <= 70) { return b - 55 }
+    -1
+}
+
+fn add(a: I64, b: I64) -> I64 {
+    if (b > 0 && a > Max - b) {
+        fail()
+        return 0
+    }
+    if (b < 0 && a < (0 - Max) - 1 - b) {
+        fail()
+        return 0
+    }
+    a + b
+}
+
+fn neg(a: I64) -> I64 {
+    if (a == (0 - Max) - 1) {
+        fail()
+        return 0
+    }
+    0 - a
+}
+
+fn mul(a: I64, b: I64) -> I64 {
+    if (a == 0 || b == 0) { return 0 }
+    if (a == (0 - Max) - 1 || b == (0 - Max) - 1) {
+        fail()
+        return 0
+    }
+    let x: I64 = if (a < 0) { 0 - a } else { a }
+    let y: I64 = if (b < 0) { 0 - b } else { b }
+    if (x > Max / y) {
+        fail()
+        return 0
+    }
+    a * b
+}
+
+fn divide(a: I64, b: I64, wantRest: Bool) -> I64 {
+    if (b == 0 || (a == (0 - Max) - 1 && b == -1)) {
+        fail()
+        return 0
+    }
+    if (wantRest) { a % b } else { a / b }
+}
+
+fn number() -> I64 {
+    skip()
+    mut v: I64 = 0
+    mut n: I64 = 0
+    let end: I64 = Hw.Get(Hw.SCalcEnd)
+    mut base: I64 = 10
+    if (pos() + 2 < end && Hw.Rd8(pos()) == 48 && (Hw.Rd8(pos() + 1) == 120 || Hw.Rd8(pos() + 1) == 88)) {
+        base = 16
+        Hw.Set(Hw.SCalcPos, pos() + 2)
+    }
+    while (pos() < end) {
+        let d: I64 = digitOf(Hw.Rd8(pos()))
+        if (d < 0 || d >= base) { break }
+        if (base == 16) {
+            if (n >= 16) {
+                fail()
+                return 0
+            }
+            v = Hw.Shl(v, 4) | d
+        } else {
+            if (v > (Max - d) / 10) {
+                fail()
+                return 0
+            }
+            v = v * 10 + d
+        }
+        n += 1
+        Hw.Set(Hw.SCalcPos, pos() + 1)
+    }
+    if (n == 0) { fail() }
+    v
+}
+
+fn primary() -> I64 {
+    skip()
+    if (eat(40)) {
+        let v: I64 = orExpr()
+        if (!eat(41)) { fail() }
+        return v
+    }
+    if (eat(45)) { return neg(primary()) }
+    if (eat(126)) { return primary() ^ -1 }
+    number()
+}
+
+fn mulExpr() -> I64 {
+    mut v: I64 = primary()
+    while (!failed()) {
+        if (eat(42)) { v = mul(v, primary()) }
+        else if (eat(47)) { v = divide(v, primary(), false) }
+        else if (eat(37)) { v = divide(v, primary(), true) }
+        else { break }
+    }
+    v
+}
+
+fn addExpr() -> I64 {
+    mut v: I64 = mulExpr()
+    while (!failed()) {
+        if (eat(43)) { v = add(v, mulExpr()) }
+        else if (eat(45)) { v = add(v, neg(mulExpr())) }
+        else { break }
+    }
+    v
+}
+
+fn shiftExpr() -> I64 {
+    mut v: I64 = addExpr()
+    while (!failed()) {
+        if (eat2(60)) {
+            let n: I64 = addExpr()
+            if (n < 0 || n > 62) { fail() } else { v = Hw.Shl(v, n) }
+        } else if (eat2(62)) {
+            let n: I64 = addExpr()
+            if (n < 0 || n > 62) { fail() } else { v = Hw.Shr(v, n) }
+        } else { break }
+    }
+    v
+}
+
+fn andExpr() -> I64 {
+    mut v: I64 = shiftExpr()
+    while (!failed() && eat(38)) {
+        v = v & shiftExpr()
+    }
+    v
+}
+
+fn xorExpr() -> I64 {
+    mut v: I64 = andExpr()
+    while (!failed() && eat(94)) {
+        v = v ^ andExpr()
+    }
+    v
+}
+
+fn orExpr() -> I64 {
+    mut v: I64 = xorExpr()
+    while (!failed() && eat(124)) {
+        v = v | xorExpr()
+    }
+    v
+}
+
+// The value of the `len` characters at `addr`. Failed() tells if the text was not a good expression.
+fn Eval(addr: I64, len: I64) -> I64 {
+    Hw.Set(Hw.SCalcPos, addr)
+    Hw.Set(Hw.SCalcEnd, addr + len)
+    Hw.Set(Hw.SCalcErr, 0)
+    let v: I64 = orExpr()
+    skip()
+    if (pos() < addr + len) { fail() }
+    v
+}
+
+fn Failed() -> Bool {
+    failed()
+}

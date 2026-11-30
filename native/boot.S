@@ -68,6 +68,27 @@ zv_cs:
 zv_cr2:
     mov %cr2, %rax
     ret
+.global zv_cr0
+zv_cr0:
+    mov %cr0, %rax
+    ret
+.global zv_cr3
+zv_cr3:
+    mov %cr3, %rax
+    ret
+.global zv_cr4
+zv_cr4:
+    mov %cr4, %rax
+    ret
+.global zv_rflags
+zv_rflags:
+    pushfq
+    pop %rax
+    ret
+.global zv_rsp
+zv_rsp:
+    lea 8(%rsp), %rax
+    ret
 .global zv_lidt
 zv_lidt:                      # (base, limit)
     sub $16, %rsp
