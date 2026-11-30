@@ -3,6 +3,7 @@ module Kernel.Shell
 // The command line: reads a line, splits it into words and runs the command. The line and the words live in the
 // arena (there is no heap): the words are kept as (start, length) pairs in the slots of the state.
 
+import Kernel.Calc as Calc
 import Kernel.Console as Console
 import Kernel.Cpu as Cpu
 import Kernel.Disk as Disk
@@ -33,7 +34,73 @@ fn prompt() {
     Console.Color(Fg)
 }
 
+// ---- the history: the last 8 lines, each 0-terminated in 256 bytes ----
+let HistMax: I64 = 8
+
+fn histAddr(i: I64) -> I64 {
+    Hw.Arena() + Hw.OffHist + (i % HistMax) * 256
+}
+
+fn zlen(addr: I64) -> I64 {
+    mut n: I64 = 0
+    while (Hw.Rd8(addr + n) != 0) {
+        n += 1
+    }
+    n
+}
+
+fn sameAs(a: I64, b: I64) -> Bool {
+    let n: I64 = zlen(a)
+    if (zlen(b) != n) { return false }
+    mut i: I64 = 0
+    while (i < n) {
+        if (Hw.Rd8(a + i) != Hw.Rd8(b + i)) { return false }
+        i += 1
+    }
+    true
+}
+
+fn histAdd() {
+    let n: I64 = Hw.Get(SLen)
+    if (n == 0) { return }
+    let count: I64 = Hw.Get(Hw.SHistCount)
+    // not the same line twice in a row
+    if (count > 0 && sameAs(histAddr(count - 1), line())) { return }
+    let at: I64 = histAddr(count)
+    mut i: I64 = 0
+    while (i <= n) {
+        Hw.Wr8(at + i, Hw.Rd8(line() + i))
+        i += 1
+    }
+    Hw.Set(Hw.SHistCount, count + 1)
+}
+
+// Shows the line from the history, `back` lines back (0 is an empty line), instead of the one that is typed.
+fn showHistory(back: I64) {
+    let count: I64 = Hw.Get(Hw.SHistCount)
+    mut n: I64 = Hw.Get(SLen)
+    while (n > 0) {
+        Console.PutChar(8)
+        n -= 1
+    }
+    mut len: I64 = 0
+    if (back > 0) {
+        let src: I64 = histAddr(count - back)
+        len = zlen(src)
+        mut i: I64 = 0
+        while (i < len) {
+            Hw.Wr8(line() + i, Hw.Rd8(src + i))
+            Console.PutChar(Hw.Rd8(src + i))
+            i += 1
+        }
+    }
+    Hw.Set(SLen, len)
+    Hw.Wr8(line() + len, 0)
+    Hw.Set(Hw.SHistPos, back)
+}
+
 fn ReadLine() {
+    Hw.Set(Hw.SHistPos, 0)
     Hw.Set(SLen, 0)
     while (true) {
         let c: I64 = Keys.Get()
@@ -41,7 +108,16 @@ fn ReadLine() {
         if (c == 10) {
             Console.PutChar(10)
             Hw.Wr8(line() + n, 0)
+            histAdd()
             return
+        }
+        if (c == 1 || c == 2) {
+            let count: I64 = Hw.Get(Hw.SHistCount)
+            let avail: I64 = if (count > HistMax) { HistMax } else { count }
+            let pos: I64 = Hw.Get(Hw.SHistPos)
+            if (c == 1 && pos < avail) { showHistory(pos + 1) }
+            else if (c == 2 && pos > 0) { showHistory(pos - 1) }
+            continue
         }
         if (c == 8 || c == 127) {
             if (n > 0) {
@@ -242,10 +318,12 @@ fn help() {
     Console.Println("  poke ADDR VALUE [b|w|d|q]   write memory; pokep: physical address")
     Console.Println("  dump ADDR [LEN]         hex dump; dumpp: physical address")
     Console.Println("  in PORT [b|w|d]         read an I/O port;   out PORT VALUE [b|w|d]   write one")
-    Console.Println("  mem  cpuid  ticks  uptime  sleep MS  hex N  color NAME")
+    Console.Println("  fill ADDR LEN BYTE      set memory;   calc EXPRESSION   (+ - * / % & | ^ ~ << >> and parentheses)")
+    Console.Println("  mem  cpuid  pci  regs  date  ticks  uptime  sleep MS  hex N  color NAME  beep HZ [MS]")
     Console.Println("  disk  format  ls  cat F  write F TEXT  append F TEXT  cp A B  mv A B  rm F  df")
-    Console.Println("  crash [ud|int3|page]    try an exception;  reboot  halt")
-    Console.Println("numbers: 255  0xff  -1.  A fault at a typed address returns to the prompt.")
+    Console.Println("  wc F  hexdump F  grep WORD F")
+    Console.Println("  crash [ud|int3|page]    try an exception;  reboot  poweroff  halt")
+    Console.Println("numbers: 255  0xff  -1.  A fault at a typed address returns to the prompt.  Up and Down: the history.")
 }
 
 fn cmdPeek(physical: Bool) {
@@ -313,10 +391,16 @@ fn cmdDump(physical: Bool) {
     }
     if (len > 512) { len = 512 }
     let base: I64 = if (physical) { a + Hw.Get(Hw.SHhdm) } else { a }
-    mut off: I64 = 0
     Hw.Set(Hw.SGuard, 1)
+    hexRows(a, base, len)
+    Hw.Set(Hw.SGuard, 0)
+}
+
+// `len` bytes at `base` in rows of 16, with `shown` as the first address on the screen.
+fn hexRows(shown: I64, base: I64, len: I64) {
+    mut off: I64 = 0
     while (off < len) {
-        Console.PrintHex(a + off, 8)
+        Console.PrintHex(shown + off, 8)
         Console.Print(": ")
         mut i: I64 = 0
         while (i < 16) {
@@ -338,7 +422,6 @@ fn cmdDump(physical: Bool) {
         Console.PutChar(10)
         off += 16
     }
-    Hw.Set(Hw.SGuard, 0)
 }
 
 fn cmdIn() {
@@ -529,6 +612,209 @@ fn cmdCrash() {
     }
 }
 
+fn cmdCalc() {
+    if (argc() < 2) {
+        error("calc EXPRESSION   (+ - * / % & | ^ ~ << >> ( ), decimal or 0x)")
+        return
+    }
+    let v: I64 = Calc.Eval(restAddr(1), restLen(1))
+    if (Calc.Failed()) {
+        error("not a good expression, or the result does not fit in 64 bits")
+        return
+    }
+    Console.PrintDec(v)
+    Console.Print("  ")
+    hex(v)
+    Console.PutChar(10)
+}
+
+fn cmosRead(reg: I64) -> I64 {
+    Hw.Out8(0x70, reg)
+    Hw.In8(0x71)
+}
+
+fn bcd(v: I64, isBcd: Bool) -> I64 {
+    if (isBcd) { (v / 16) * 10 + v % 16 } else { v }
+}
+
+fn two(n: I64) {
+    if (n < 10) { Console.PutChar(48) }
+    Console.PrintDec(n)
+}
+
+// The clock of the PC (the CMOS RTC), as the hardware says; most machines keep UTC.
+fn cmdDate() {
+    // wait while the clock is changing its registers
+    mut n: I64 = 0
+    while ((cmosRead(0x0A) & 0x80) != 0 && n < 100000) {
+        n += 1
+    }
+    let isBcd: Bool = (cmosRead(0x0B) & 4) == 0
+    let sec: I64 = bcd(cmosRead(0), isBcd)
+    let min: I64 = bcd(cmosRead(2), isBcd)
+    mut hour: I64 = cmosRead(4)
+    let pm: Bool = (hour & 0x80) != 0
+    hour = bcd(hour & 0x7F, isBcd)
+    if ((cmosRead(0x0B) & 2) == 0 && pm) { hour = (hour % 12) + 12 }
+    let day: I64 = bcd(cmosRead(7), isBcd)
+    let month: I64 = bcd(cmosRead(8), isBcd)
+    let year: I64 = bcd(cmosRead(9), isBcd)
+    mut century: I64 = bcd(cmosRead(0x32), isBcd)
+    if (century < 19 || century > 30) { century = 20 }
+    Console.PrintDec(century * 100 + year)
+    Console.PutChar(45)
+    two(month)
+    Console.PutChar(45)
+    two(day)
+    Console.PutChar(32)
+    two(hour)
+    Console.PutChar(58)
+    two(min)
+    Console.PutChar(58)
+    two(sec)
+    Console.PutChar(10)
+}
+
+fn pciRead(bus: I64, dev: I64, func: I64, off: I64) -> I64 {
+    Hw.Out32(0xCF8, 0x80000000 | Hw.Shl(bus, 16) | Hw.Shl(dev, 11) | Hw.Shl(func, 8) | (off & 0xFC))
+    Hw.In32(0xCFC)
+}
+
+fn pciClass(c: I64) -> String {
+    if (c == 0) { return "old device" }
+    if (c == 1) { return "storage" }
+    if (c == 2) { return "network" }
+    if (c == 3) { return "display" }
+    if (c == 4) { return "multimedia" }
+    if (c == 5) { return "memory" }
+    if (c == 6) { return "bridge" }
+    if (c == 7) { return "communication" }
+    if (c == 8) { return "system" }
+    if (c == 9) { return "input" }
+    if (c == 12) { return "serial bus (USB)" }
+    if (c == 13) { return "wireless" }
+    "other"
+}
+
+// The devices on the PCI buses 0 to 7.
+fn cmdPci() {
+    mut found: I64 = 0
+    mut bus: I64 = 0
+    while (bus < 8) {
+        mut dev: I64 = 0
+        while (dev < 32) {
+            let id0: I64 = pciRead(bus, dev, 0, 0)
+            if ((id0 & 0xFFFF) != 0xFFFF) {
+                let multi: Bool = (Hw.Shr(pciRead(bus, dev, 0, 0x0C), 16) & 0x80) != 0
+                mut func: I64 = 0
+                while (func < (if (multi) { 8 } else { 1 })) {
+                    let id: I64 = pciRead(bus, dev, func, 0)
+                    if ((id & 0xFFFF) != 0xFFFF) {
+                        let cls: I64 = Hw.Shr(pciRead(bus, dev, func, 8), 24) & 255
+                        two(bus)
+                        Console.PutChar(58)
+                        two(dev)
+                        Console.PutChar(46)
+                        Console.PrintDec(func)
+                        Console.Print("  ")
+                        Console.PrintHex(id & 0xFFFF, 4)
+                        Console.PutChar(58)
+                        Console.PrintHex(Hw.Shr(id, 16) & 0xFFFF, 4)
+                        Console.Print("  ")
+                        Console.Println(pciClass(cls))
+                        found += 1
+                    }
+                    func += 1
+                }
+            }
+            dev += 1
+        }
+        bus += 1
+    }
+    Console.PrintDec(found)
+    Console.Println(" device(s)")
+}
+
+fn cmdRegs() {
+    Console.Print("cr0    ")
+    hex(Hw.ZvCr0().ToI64Wrap())
+    Console.PutChar(10)
+    Console.Print("cr2    ")
+    hex(Hw.ZvCr2().ToI64Wrap())
+    Console.PutChar(10)
+    Console.Print("cr3    ")
+    hex(Hw.ZvCr3().ToI64Wrap())
+    Console.PutChar(10)
+    Console.Print("cr4    ")
+    hex(Hw.ZvCr4().ToI64Wrap())
+    Console.PutChar(10)
+    Console.Print("rflags ")
+    hex(Hw.ZvRflags().ToI64Wrap())
+    Console.PutChar(10)
+    Console.Print("rsp    ")
+    hex(Hw.ZvRsp().ToI64Wrap())
+    Console.PutChar(10)
+    Console.Print("cs     ")
+    hex(Hw.ZvCs().ToI64Wrap())
+    Console.PutChar(10)
+}
+
+fn cmdPoweroff() {
+    Console.Println("powering off...")
+    Hw.Out16(0x604, 0x2000) // QEMU
+    Hw.Out16(0xB004, 0x2000) // Bochs and older QEMU
+    Hw.Out16(0x4004, 0x3400) // VirtualBox
+    error("this machine did not power off (the firmware has to be asked through ACPI, which Zevos does not parse)")
+}
+
+// beep FREQUENCY MS: the PC speaker, driven by channel 2 of the PIT.
+fn cmdBeep() {
+    let f: I64 = number(1)
+    let fok: Bool = ok()
+    mut ms: I64 = 200
+    if (argc() > 2) { ms = number(2) }
+    if (!fok || !ok() || f < 20 || f > 20000 || ms < 1 || ms > 5000) {
+        error("beep FREQUENCY(20-20000) [MS(1-5000)]")
+        return
+    }
+    let div: I64 = 1193182 / f
+    Hw.Out8(0x43, 0xB6)
+    Hw.Out8(0x42, div & 255)
+    Hw.Out8(0x42, Hw.Shr(div, 8) & 255)
+    Hw.Out8(0x61, Hw.In8(0x61) | 3)
+    let until: I64 = Hw.Ticks() + (ms + 9) / 10
+    while (Hw.Ticks() < until) {
+        Hw.Idle()
+    }
+    Hw.Out8(0x61, Hw.In8(0x61) & 0xFC)
+}
+
+// fill ADDR LEN BYTE
+fn cmdFill() {
+    let a: I64 = number(1)
+    let aok: Bool = ok()
+    let n: I64 = number(2)
+    let nok: Bool = ok()
+    let v: I64 = number(3)
+    if (!aok || !nok || !ok() || n < 1 || n > 1048576 || v < 0 || v > 255) {
+        error("fill ADDR LEN(1-1048576) BYTE")
+        return
+    }
+    Hw.Set(Hw.SGuard, 1)
+    mut i: I64 = 0
+    while (i < n) {
+        Hw.Wr8(a + i, v)
+        i += 1
+    }
+    Hw.Set(Hw.SGuard, 0)
+    Console.PrintDec(n)
+    Console.Print(" bytes at ")
+    hex(a)
+    Console.Print(" set to ")
+    Console.PrintHex(v, 2)
+    Console.PutChar(10)
+}
+
 // ---- the disk ----
 fn needFs() -> Bool {
     if (Hw.Get(Hw.SDisk) == 0) {
@@ -647,6 +933,112 @@ fn cmdWrite(append: Bool) {
     Console.Println(" bytes written")
 }
 
+// Loads the file in the word i to the file buffer. Returns its size, or -1 after saying what is wrong.
+fn loadWord(i: I64) -> I64 {
+    if (!needFs()) { return -1 }
+    if (argc() <= i) {
+        error("which file?")
+        return -1
+    }
+    let n: I64 = Store.Load(wordAddr(i), wordLen(i), Hw.Arena() + Hw.OffFile, Hw.FileMax)
+    if (n == -1) {
+        error("no such file")
+        return -1
+    }
+    if (n < 0) {
+        error("the disk gave an error")
+        return -1
+    }
+    n
+}
+
+fn isSpace(b: I64) -> Bool {
+    b == 32 || b == 10 || b == 9
+}
+
+// wc FILE: lines, words and bytes
+fn cmdWc() {
+    let n: I64 = loadWord(1)
+    if (n < 0) { return }
+    let buf: I64 = Hw.Arena() + Hw.OffFile
+    mut lines: I64 = 0
+    mut words: I64 = 0
+    mut inWord: Bool = false
+    mut i: I64 = 0
+    while (i < n) {
+        let b: I64 = Hw.Rd8(buf + i)
+        if (b == 10) { lines += 1 }
+        if (isSpace(b)) {
+            inWord = false
+        } else if (!inWord) {
+            inWord = true
+            words += 1
+        }
+        i += 1
+    }
+    Console.PrintDec(lines)
+    Console.Print(" lines, ")
+    Console.PrintDec(words)
+    Console.Print(" words, ")
+    Console.PrintDec(n)
+    Console.Println(" bytes")
+}
+
+// hexdump FILE: the first 512 bytes
+fn cmdHexdump() {
+    let n: I64 = loadWord(1)
+    if (n < 0) { return }
+    hexRows(0, Hw.Arena() + Hw.OffFile, if (n > 512) { 512 } else { n })
+    if (n > 512) { Console.Println("...") }
+}
+
+// grep WORD FILE: the lines that hold the word
+fn cmdGrep() {
+    if (argc() < 3) {
+        error("grep WORD FILE")
+        return
+    }
+    let n: I64 = loadWord(2)
+    if (n < 0) { return }
+    let buf: I64 = Hw.Arena() + Hw.OffFile
+    let pat: I64 = wordAddr(1)
+    let pl: I64 = wordLen(1)
+    mut start: I64 = 0
+    mut hits: I64 = 0
+    mut i: I64 = 0
+    while (i <= n) {
+        if (i == n || Hw.Rd8(buf + i) == 10) {
+            if (i > start) {
+                // does the line [start, i) hold the word?
+                mut found: Bool = false
+                mut k: I64 = start
+                while (k + pl <= i && !found) {
+                    mut same: Bool = true
+                    mut j: I64 = 0
+                    while (j < pl && same) {
+                        if (Hw.Rd8(buf + k + j) != Hw.Rd8(pat + j)) { same = false }
+                        j += 1
+                    }
+                    if (same) { found = true }
+                    k += 1
+                }
+                if (found) {
+                    mut c: I64 = start
+                    while (c < i) {
+                        Console.PutChar(Hw.Rd8(buf + c))
+                        c += 1
+                    }
+                    Console.PutChar(10)
+                    hits += 1
+                }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if (hits == 0) { Console.Println("no line") }
+}
+
 fn cmdCp(move: Bool) {
     if (!needFs()) { return }
     if (argc() < 3) {
@@ -739,6 +1131,16 @@ fn run() {
     else if (is(0, "mv")) { cmdCp(true) }
     else if (is(0, "rm")) { cmdRm() }
     else if (is(0, "df")) { cmdDf() }
+    else if (is(0, "calc")) { cmdCalc() }
+    else if (is(0, "date")) { cmdDate() }
+    else if (is(0, "pci")) { cmdPci() }
+    else if (is(0, "regs")) { cmdRegs() }
+    else if (is(0, "beep")) { cmdBeep() }
+    else if (is(0, "fill")) { cmdFill() }
+    else if (is(0, "wc")) { cmdWc() }
+    else if (is(0, "hexdump")) { cmdHexdump() }
+    else if (is(0, "grep")) { cmdGrep() }
+    else if (is(0, "poweroff")) { cmdPoweroff() }
     else if (is(0, "reboot")) { reboot() }
     else if (is(0, "halt")) { halt() }
     else {

@@ -28,7 +28,7 @@ export "C" fn kshell() {
 export "C" fn kmain() {
     Console.Init()
     Console.Color(0x6BCB77)
-    Console.Println("Zevic shell OS")
+    Console.Println("Zevos")
     Console.Color(0xD8DEE9)
     let hh: I64 = Hw.ZvHhdm().Address().ToI64Wrap()
     if (hh != 0) { Hw.Set(Hw.SHhdm, Hw.Rd64(hh + 8)) }
