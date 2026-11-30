@@ -121,6 +121,28 @@ zv_cpuid:
     ret
 
 # ---- memory the kernel owns ----
+.global zv_jit
+zv_jit:
+    lea jit(%rip), %rax
+    ret
+.global zv_api_table
+zv_api_table:
+    lea api_table(%rip), %rax
+    ret
+# Runs a program: entry(rdi = the table of the services). The program is position independent.
+.global zv_call
+zv_call:                      # (entry, api) -> the value the program returns
+    push %rbx
+    mov %rdi, %rax
+    mov %rsi, %rdi
+    call *%rax
+    pop %rbx
+    ret
+# Gives up the running program: the shell starts again on a clean stack.
+.global zv_abort
+zv_abort:
+    jmp recover
+
 .global zv_arena
 zv_arena:
     lea arena(%rip), %rax
@@ -378,6 +400,12 @@ isr_common:
 
 .section .rodata
 .balign 8
+# The services of Zevos for the programs, by number: putc, printnum, printstr, input, inkey, sleep, peek, poke,
+# rnd, sys, cls, color, pset, rect, beep, alloc, fail, poll.
+api_table:
+    .quad zv_api_putc, zv_api_printnum, zv_api_printstr, zv_api_input, zv_api_inkey, zv_api_sleep
+    .quad zv_api_peek, zv_api_poke, zv_api_rnd, zv_api_sys, zv_api_cls, zv_api_color
+    .quad zv_api_pset, zv_api_rect, zv_api_beep, zv_api_alloc, zv_api_fail, zv_api_poll
 isr_table:
     .quad isr0
     .quad isr1
@@ -431,13 +459,20 @@ isr_table:
 .section .bss
 .balign 4096
 arena:
-    .skip 262144
+    .skip 1048576
 .balign 16
 stack_bottom:
     .skip 65536
 stack_top:
 
 # Limine requests. The loader finds them by their magic numbers and fills the responses.
+# The memory for the code that the BASIC compiler writes: readable, writable and executable (the loader maps
+# the segment as the flags of the ELF say).
+.section .jit,"awx",@nobits
+.balign 4096
+jit:
+    .skip 262144
+
 .section .limine_requests_start,"a"
 .quad 0xf6b8f4b39de7d1ae, 0xfab91a6940fcb9ef, 0x785c6ed015d3e316, 0x181e920a7852b9d9
 

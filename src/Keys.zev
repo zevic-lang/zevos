@@ -88,3 +88,36 @@ fn Get() -> I64 {
     }
     0
 }
+
+// The next character if there is one, else -1 (it does not wait).
+fn TryGet() -> I64 {
+    let tail: I64 = Hw.Get(Hw.SKeyTail)
+    if (tail != Hw.Get(Hw.SKeyHead)) {
+        let c: I64 = Hw.Rd8(Hw.Arena() + Hw.OffKeys + tail)
+        Hw.Set(Hw.SKeyTail, (tail + 1) % 64)
+        return c
+    }
+    let s: I64 = Console.SerialGet()
+    if (s < 0) { return -1 }
+    if (s == 13) { return 10 }
+    if (s == 127) { return 8 }
+    s
+}
+
+// True if Ctrl-C was pressed (on the keyboard, or sent on the serial port). The other characters that came in
+// stay in the queue.
+fn PollBreak() -> Bool {
+    mut tail: I64 = Hw.Get(Hw.SKeyTail)
+    let head: I64 = Hw.Get(Hw.SKeyHead)
+    while (tail != head) {
+        if (Hw.Rd8(Hw.Arena() + Hw.OffKeys + tail) == 3) {
+            Hw.Set(Hw.SKeyTail, head)
+            return true
+        }
+        tail = (tail + 1) % 64
+    }
+    let s: I64 = Console.SerialGet()
+    if (s == 3) { return true }
+    if (s >= 0) { push(if (s == 13) { 10 } else if (s == 127) { 8 } else { s }) }
+    false
+}

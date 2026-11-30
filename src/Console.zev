@@ -58,6 +58,20 @@ fn Init() {
     Clear()
 }
 
+// A filled rectangle, in pixels, cut to the screen.
+fn Rect(x: I64, y: I64, w: I64, h: I64, color: I64) {
+    if (Hw.Get(Hw.SHaveFb) == 0) { return }
+    mut x0: I64 = x
+    mut y0: I64 = y
+    mut x1: I64 = x + w
+    mut y1: I64 = y + h
+    if (x0 < 0) { x0 = 0 }
+    if (y0 < 0) { y0 = 0 }
+    if (x1 > Hw.Get(Hw.SFbWidth)) { x1 = Hw.Get(Hw.SFbWidth) }
+    if (y1 > Hw.Get(Hw.SFbHeight)) { y1 = Hw.Get(Hw.SFbHeight) }
+    if (x1 > x0 && y1 > y0) { fillRect(x0, y0, x1 - x0, y1 - y0, color) }
+}
+
 fn fillRect(x: I64, y: I64, w: I64, h: I64, color: I64) {
     let base: I64 = Hw.Get(Hw.SFbAddr)
     let pitch: I64 = Hw.Get(Hw.SFbPitch)

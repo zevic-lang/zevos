@@ -1,0 +1,180 @@
+module Kernel.Api
+
+// The services that a BASIC program (or any program in the COM format) calls. The program gets the address of the
+// table of these functions in rdi and calls them by number (see api_table in native/boot.S); each is a C function.
+
+import Kernel.Calc as Calc
+import Kernel.Console as Console
+import Kernel.Hw as Hw
+import Kernel.Keys as Keys
+
+// ---- ending a program ----
+fn stop(msg: String) {
+    Console.Color(0xFF6B6B)
+    Console.Print("\n")
+    Console.Println(msg)
+    let c: I64 = Hw.Get(Hw.SUserFg)
+    Console.Color(if (c == 0) { 0xD8DEE9 } else { c })
+    Hw.Set(Hw.SGuard, 0)
+    Hw.ZvAbort()
+}
+
+export "C" fn zv_api_fail(code: CLongLong) {
+    let c: I64 = code.ToI64Wrap()
+    if (c == 1) { stop("runtime error: subscript out of range") }
+    else if (c == 2) { stop("runtime error: division by zero") }
+    else if (c == 3) { stop("runtime error: no room for the array") }
+    else if (c == 4) { stop("runtime error: RETURN without GOSUB") }
+    else { stop("runtime error") }
+}
+
+// Called at every loop: a Ctrl-C stops the program.
+export "C" fn zv_api_poll() {
+    if (Keys.PollBreak()) { stop("Break") }
+}
+
+// ---- text ----
+export "C" fn zv_api_putc(c: CLongLong) {
+    Console.PutChar(c.ToI64Wrap())
+}
+
+export "C" fn zv_api_printnum(n: CLongLong) {
+    Console.PrintDec(n.ToI64Wrap())
+}
+
+export "C" fn zv_api_printstr(addr: CLongLong, len: CLongLong) {
+    let a: I64 = addr.ToI64Wrap()
+    let n: I64 = len.ToI64Wrap()
+    mut i: I64 = 0
+    while (i < n) {
+        Console.PutChar(Hw.Rd8(a + i))
+        i += 1
+    }
+}
+
+// INPUT: a line (an expression is fine: 6*7) and its value; 0 if it is not a number.
+export "C" fn zv_api_input() -> CLongLong {
+    let buf: I64 = Hw.Arena() + Hw.OffInput
+    mut n: I64 = 0
+    Console.Print("? ")
+    while (true) {
+        let c: I64 = Keys.Get()
+        if (c == 10) {
+            Console.PutChar(10)
+            break
+        }
+        if (c == 3) { stop("Break") }
+        if (c == 8) {
+            if (n > 0) {
+                n -= 1
+                Console.PutChar(8)
+            }
+        } else if (c >= 32 && c < 127 && n < 200) {
+            Hw.Wr8(buf + n, c)
+            n += 1
+            Console.PutChar(c)
+        }
+    }
+    let v: I64 = Calc.Eval(buf, n)
+    if (Calc.Failed()) { return 0.ToCLongLong() }
+    v.ToCLongLong()
+}
+
+// INKEY: the next key, or 0 if none was pressed.
+export "C" fn zv_api_inkey() -> CLongLong {
+    let c: I64 = Keys.TryGet()
+    (if (c < 0) { 0 } else { c }).ToCLongLong()
+}
+
+// ---- time ----
+export "C" fn zv_api_sleep(ms: CLongLong) {
+    let until: I64 = Hw.Ticks() + (ms.ToI64Wrap() + 9) / 10
+    while (Hw.Ticks() < until) {
+        zv_api_poll()
+        Hw.Idle()
+    }
+}
+
+// ---- memory and the machine ----
+export "C" fn zv_api_peek(addr: CLongLong) -> CLongLong {
+    Hw.Rd8(addr.ToI64Wrap()).ToCLongLong()
+}
+
+export "C" fn zv_api_poke(addr: CLongLong, v: CLongLong) {
+    Hw.Wr8(addr.ToI64Wrap(), v.ToI64Wrap())
+}
+
+export "C" fn zv_api_rnd(n: CLongLong) -> CLongLong {
+    mut x: I64 = Hw.Get(Hw.SRand)
+    if (x == 0) { x = Hw.Ticks() * 7919 + 12345 }
+    x = (x * 1103515245 + 12345) & 0x7FFFFFFF
+    Hw.Set(Hw.SRand, x)
+    let m: I64 = n.ToI64Wrap()
+    if (m <= 0) { return 0.ToCLongLong() }
+    ((x / 65536) % m).ToCLongLong()
+}
+
+// SYS(n): 0 the address of the screen, 1 width, 2 height, 3 bytes in a row, 4 the direct map, 5 ticks, 6 columns, 7 rows
+export "C" fn zv_api_sys(n: CLongLong) -> CLongLong {
+    let k: I64 = n.ToI64Wrap()
+    if (k == 0) { return Hw.Get(Hw.SFbAddr).ToCLongLong() }
+    if (k == 1) { return Hw.Get(Hw.SFbWidth).ToCLongLong() }
+    if (k == 2) { return Hw.Get(Hw.SFbHeight).ToCLongLong() }
+    if (k == 3) { return Hw.Get(Hw.SFbPitch).ToCLongLong() }
+    if (k == 4) { return Hw.Get(Hw.SHhdm).ToCLongLong() }
+    if (k == 5) { return Hw.Ticks().ToCLongLong() }
+    if (k == 6) { return Hw.Get(Hw.SCols).ToCLongLong() }
+    if (k == 7) { return Hw.Get(Hw.SRows).ToCLongLong() }
+    0.ToCLongLong()
+}
+
+// ---- the screen ----
+export "C" fn zv_api_cls() {
+    Console.Clear()
+}
+
+export "C" fn zv_api_color(rgb: CLongLong) {
+    Console.Color(rgb.ToI64Wrap())
+}
+
+export "C" fn zv_api_pset(x: CLongLong, y: CLongLong, c: CLongLong) {
+    let px: I64 = x.ToI64Wrap()
+    let py: I64 = y.ToI64Wrap()
+    if (Hw.Get(Hw.SHaveFb) == 0) { return }
+    if (px < 0 || py < 0 || px >= Hw.Get(Hw.SFbWidth) || py >= Hw.Get(Hw.SFbHeight)) { return }
+    Hw.Wr32(Hw.Get(Hw.SFbAddr) + py * Hw.Get(Hw.SFbPitch) + px * 4, c.ToI64Wrap())
+}
+
+export "C" fn zv_api_rect(x: CLongLong, y: CLongLong, w: CLongLong, h: CLongLong, c: CLongLong) {
+    Console.Rect(x.ToI64Wrap(), y.ToI64Wrap(), w.ToI64Wrap(), h.ToI64Wrap(), c.ToI64Wrap())
+}
+
+// The PC speaker: the frequency in Hz, the time in ms.
+export "C" fn zv_api_beep(f: CLongLong, ms: CLongLong) {
+    let hz: I64 = f.ToI64Wrap()
+    if (hz < 20 || hz > 20000) { return }
+    let div: I64 = 1193182 / hz
+    Hw.Out8(0x43, 0xB6)
+    Hw.Out8(0x42, div & 255)
+    Hw.Out8(0x42, Hw.Shr(div, 8) & 255)
+    Hw.Out8(0x61, Hw.In8(0x61) | 3)
+    zv_api_sleep(ms)
+    Hw.Out8(0x61, Hw.In8(0x61) & 0xFC)
+}
+
+// An array of n elements of 8 bytes, set to 0. The memory is given back when the program ends.
+export "C" fn zv_api_alloc(n: CLongLong) -> CLongLong {
+    let count: I64 = n.ToI64Wrap()
+    let top: I64 = Hw.Get(Hw.SDataTop)
+    if (count < 1 || count > 100000 || top + count * 8 > Hw.ArenaSize - Hw.OffData) {
+        zv_api_fail(3.ToCLongLong())
+    }
+    let base: I64 = Hw.Arena() + Hw.OffData + top
+    mut i: I64 = 0
+    while (i < count) {
+        Hw.Wr64(base + i * 8, 0)
+        i += 1
+    }
+    Hw.Set(Hw.SDataTop, top + count * 8)
+    base.ToCLongLong()
+}
