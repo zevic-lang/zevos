@@ -8,6 +8,9 @@ module Kernel.Store
 //   sector 3 on      the data. A file is one run of sectors; the first free run that is big enough is used.
 //
 // A file is at most 32 KiB. A free entry has an empty name.
+//
+// Saving a file whose name exists writes the new data to a free run first and then changes the entry, which is
+// one write of one sector of the directory. A power cut before that write leaves the old file; after it, the new one.
 
 import Kernel.Disk as Disk
 import Kernel.Hw as Hw
@@ -37,6 +40,12 @@ fn loadDir() -> Bool {
 
 fn saveDir() -> Bool {
     Disk.Write(1, dir()) && Disk.Write(2, dir() + 512)
+}
+
+// Writes the sector of the directory that holds the entry i (16 entries in a sector).
+fn saveEntry(i: I64) -> Bool {
+    let half: I64 = i / 16
+    Disk.Write(1 + half, dir() + half * 512)
 }
 
 // Reads the superblock and the directory. True if the disk has this file system.
@@ -145,19 +154,24 @@ fn Save(name: I64, len: I64, src: I64, size: I64) -> I64 {
     if (!Mounted()) { return 1 }
     if (len < 1 || len > NameMax) { return 2 }
     if (size > FileLimit) { return 3 }
-    mut slot: I64 = find(name, len)
-    if (slot >= 0) {
-        Hw.Wr8(entry(slot), 0)
+    // the old file stays where it is until the new data is on the disk
+    let old: I64 = find(name, len)
+    mut start: I64 = allocate(sectorsOf(size))
+    mut slot: I64 = old
+    if (start < 0 && old >= 0) {
+        // no room next to the old file: reuse its space (the old file is lost if the power goes during the write)
+        Hw.Wr8(entry(old), 0)
+        start = allocate(sectorsOf(size))
     }
-    mut free: I64 = -1
-    mut i: I64 = Entries - 1
-    while (i >= 0) {
-        if (!used(i)) { free = i }
-        i -= 1
-    }
-    if (free < 0) { return 4 }
-    let start: I64 = allocate(sectorsOf(size))
     if (start < 0) { return 4 }
+    if (slot < 0) {
+        mut i: I64 = Entries - 1
+        while (i >= 0) {
+            if (!used(i)) { slot = i }
+            i -= 1
+        }
+    }
+    if (slot < 0) { return 4 }
     // the data, a sector at a time (the last one is padded with zeros)
     mut s: I64 = 0
     while (s < sectorsOf(size)) {
@@ -170,19 +184,19 @@ fn Save(name: I64, len: I64, src: I64, size: I64) -> I64 {
         if (!Disk.Write(start + s, sec())) { return 5 }
         s += 1
     }
-    i = 0
+    mut i: I64 = 0
     while (i < 32) {
-        Hw.Wr8(entry(free) + i, 0)
+        Hw.Wr8(entry(slot) + i, 0)
         i += 1
     }
     i = 0
     while (i < len) {
-        Hw.Wr8(entry(free) + i, Hw.Rd8(name + i))
+        Hw.Wr8(entry(slot) + i, Hw.Rd8(name + i))
         i += 1
     }
-    Hw.Wr32(entry(free) + 20, start)
-    Hw.Wr32(entry(free) + 24, size)
-    if (!saveDir()) { return 5 }
+    Hw.Wr32(entry(slot) + 20, start)
+    Hw.Wr32(entry(slot) + 24, size)
+    if (!saveEntry(slot)) { return 5 }
     0
 }
 
@@ -212,7 +226,7 @@ fn Remove(name: I64, len: I64) -> Bool {
     let slot: I64 = find(name, len)
     if (slot < 0) { return false }
     Hw.Wr8(entry(slot), 0)
-    saveDir()
+    saveEntry(slot)
 }
 
 // The number of files, and (by `Count`) what the directory holds.
