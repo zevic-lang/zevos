@@ -142,41 +142,42 @@ fn disp(slot: I64) -> I64 {
 // ---- instructions ----
 fn pushRax() { emit(0x50) }
 fn popRax() { emit(0x58) }
+
 fn movRcxRax() {
     emit(0x48)
     emit(0x89)
     emit(0xC1)
 }
 
-fn loadSlot(slot: I64) {          // mov rax, [rbp+disp]
+fn loadSlot(slot: I64) { // mov rax, [rbp+disp]
     emit(0x48)
     emit(0x8B)
     emit(0x85)
     emit32(disp(slot))
 }
 
-fn storeSlot(slot: I64) {         // mov [rbp+disp], rax
+fn storeSlot(slot: I64) { // mov [rbp+disp], rax
     emit(0x48)
     emit(0x89)
     emit(0x85)
     emit32(disp(slot))
 }
 
-fn loadRcx(slot: I64) {           // mov rcx, [rbp+disp]
+fn loadRcx(slot: I64) { // mov rcx, [rbp+disp]
     emit(0x48)
     emit(0x8B)
     emit(0x8D)
     emit32(disp(slot))
 }
 
-fn loadRdx(slot: I64) {           // mov rdx, [rbp+disp]
+fn loadRdx(slot: I64) { // mov rdx, [rbp+disp]
     emit(0x48)
     emit(0x8B)
     emit(0x95)
     emit32(disp(slot))
 }
 
-fn movImm(v: I64) {               // mov rax, imm
+fn movImm(v: I64) { // mov rax, imm
     if (v >= 0 - 2147483648 && v <= 2147483647) {
         emit(0x48)
         emit(0xC7)
@@ -201,18 +202,18 @@ fn movEsi(v: I64) {
 
 // call [r15 + 8 * n], with the stack aligned to 16 bytes as C wants it
 fn callApi(n: I64) {
-    emit(0x49)                    // mov r14, rsp
+    emit(0x49) // mov r14, rsp
     emit(0x89)
     emit(0xE6)
-    emit(0x48)                    // and rsp, -16
+    emit(0x48) // and rsp, -16
     emit(0x83)
     emit(0xE4)
     emit(0xF0)
-    emit(0x41)                    // call [r15 + disp32]
+    emit(0x41) // call [r15 + disp32]
     emit(0xFF)
     emit(0x97)
     emit32(n * 8)
-    emit(0x4C)                    // mov rsp, r14
+    emit(0x4C) // mov rsp, r14
     emit(0x89)
     emit(0xF4)
 }
@@ -234,48 +235,48 @@ fn popArgs(n: I64) {
 }
 
 fn epilogue() {
-    emit(0x31)                    // xor eax, eax
+    emit(0x31) // xor eax, eax
     emit(0xC0)
-    emit(0x48)                    // lea rsp, [rbp-24]
+    emit(0x48) // lea rsp, [rbp-24]
     emit(0x8D)
     emit(0x65)
     emit(0xE8)
-    emit(0x5B)                    // pop rbx
-    emit(0x41)                    // pop r15
+    emit(0x5B) // pop rbx
+    emit(0x41) // pop r15
     emit(0x5F)
-    emit(0x41)                    // pop r14
+    emit(0x41) // pop r14
     emit(0x5E)
-    emit(0x5D)                    // pop rbp
-    emit(0xC3)                    // ret
+    emit(0x5D) // pop rbp
+    emit(0xC3) // ret
 }
 
 fn prologue() {
-    emit(0x55)                    // push rbp
-    emit(0x48)                    // mov rbp, rsp
+    emit(0x55) // push rbp
+    emit(0x48) // mov rbp, rsp
     emit(0x89)
     emit(0xE5)
-    emit(0x41)                    // push r14
+    emit(0x41) // push r14
     emit(0x56)
-    emit(0x41)                    // push r15
+    emit(0x41) // push r15
     emit(0x57)
-    emit(0x53)                    // push rbx
-    emit(0x49)                    // mov r15, rdi
+    emit(0x53) // push rbx
+    emit(0x49) // mov r15, rdi
     emit(0x89)
     emit(0xFF)
-    emit(0x48)                    // sub rsp, 1088
+    emit(0x48) // sub rsp, 1088
     emit(0x81)
     emit(0xEC)
     emit32(1088)
-    emit(0xFC)                    // cld
-    emit(0x48)                    // lea rdi, [rbp - 1072]
+    emit(0xFC) // cld
+    emit(0x48) // lea rdi, [rbp - 1072]
     emit(0x8D)
     emit(0xBD)
     emit32(disp(Slots - 1))
-    emit(0xB9)                    // mov ecx, 131
+    emit(0xB9) // mov ecx, 131
     emit32(Slots)
-    emit(0x31)                    // xor eax, eax
+    emit(0x31) // xor eax, eax
     emit(0xC0)
-    emit(0xF3)                    // rep stosq
+    emit(0xF3) // rep stosq
     emit(0x48)
     emit(0xAB)
 }
@@ -458,10 +459,10 @@ fn nameIs(word: String, len: I64) -> Bool {
 fn arrayIndex(v: I64) {
     // rax = the index
     loadRcx(SizeBase + v)
-    emit(0x48)                    // cmp rax, rcx
+    emit(0x48) // cmp rax, rcx
     emit(0x39)
     emit(0xC8)
-    jccTo(0x83, -2)               // jae: the index is not below the size (a negative one counts as big)
+    jccTo(0x83, -2) // jae: the index is not below the size (a negative one counts as big)
     loadRcx(ArrBase + v)
 }
 
@@ -492,7 +493,7 @@ fn parsePrimary() {
             parseExpr()
             expect(41, 11)
             arrayIndex(v)
-            emit(0x48)            // mov rax, [rcx + rax*8]
+            emit(0x48) // mov rax, [rcx + rax*8]
             emit(0x8B)
             emit(0x04)
             emit(0xC1)
@@ -506,12 +507,12 @@ fn parsePrimary() {
         expect(40, 18)
         parseExpr()
         expect(41, 11)
-        emit(0x48)                // cqo
+        emit(0x48) // cqo
         emit(0x99)
-        emit(0x48)                // xor rax, rdx
+        emit(0x48) // xor rax, rdx
         emit(0x31)
         emit(0xD0)
-        emit(0x48)                // sub rax, rdx
+        emit(0x48) // sub rax, rdx
         emit(0x29)
         emit(0xD0)
         return
@@ -522,7 +523,7 @@ fn parsePrimary() {
         expect(40, 18)
         parseExpr()
         expect(41, 11)
-        emit(0x48)                // mov rdi, rax
+        emit(0x48) // mov rdi, rax
         emit(0x89)
         emit(0xC7)
         callApi(which)
@@ -549,7 +550,7 @@ fn parseUnary() {
     if (cur() == 45) {
         adv(1)
         parseUnary()
-        emit(0x48)                // neg rax
+        emit(0x48) // neg rax
         emit(0xF7)
         emit(0xD8)
         return
@@ -568,7 +569,7 @@ fn parseMul() {
             parseUnary()
             movRcxRax()
             popRax()
-            emit(0x48)            // imul rax, rcx
+            emit(0x48) // imul rax, rcx
             emit(0x0F)
             emit(0xAF)
             emit(0xC1)
@@ -579,17 +580,17 @@ fn parseMul() {
             parseUnary()
             movRcxRax()
             popRax()
-            emit(0x48)            // test rcx, rcx
+            emit(0x48) // test rcx, rcx
             emit(0x85)
             emit(0xC9)
-            jccTo(0x84, -1)       // jz: division by zero
-            emit(0x48)            // cqo
+            jccTo(0x84, -1) // jz: division by zero
+            emit(0x48) // cqo
             emit(0x99)
-            emit(0x48)            // idiv rcx
+            emit(0x48) // idiv rcx
             emit(0xF7)
             emit(0xF9)
             if (isMod) {
-                emit(0x48)        // mov rax, rdx
+                emit(0x48) // mov rax, rdx
                 emit(0x89)
                 emit(0xD0)
             }
@@ -611,7 +612,7 @@ fn parseAdd() {
             movRcxRax()
             popRax()
             emit(0x48)
-            emit(if (c == 43) { 0x01 } else { 0x29 })    // add / sub rax, rcx
+            emit(if (c == 43) { 0x01 } else { 0x29 }) // add / sub rax, rcx
             emit(0xC8)
         } else {
             break
@@ -654,16 +655,16 @@ fn parseCmp() {
     parseAdd()
     movRcxRax()
     popRax()
-    emit(0x48)                    // cmp rax, rcx
+    emit(0x48) // cmp rax, rcx
     emit(0x39)
     emit(0xC8)
-    emit(0x0F)                    // setcc al
+    emit(0x0F) // setcc al
     emit(cc)
     emit(0xC0)
-    emit(0x0F)                    // movzx eax, al
+    emit(0x0F) // movzx eax, al
     emit(0xB6)
     emit(0xC0)
-    emit(0x48)                    // neg rax
+    emit(0x48) // neg rax
     emit(0xF7)
     emit(0xD8)
 }
@@ -671,7 +672,7 @@ fn parseCmp() {
 fn parseNot() {
     if (kw("NOT")) {
         parseNot()
-        emit(0x48)                // not rax
+        emit(0x48) // not rax
         emit(0xF7)
         emit(0xD0)
         return
@@ -686,7 +687,7 @@ fn parseAnd() {
         parseNot()
         movRcxRax()
         popRax()
-        emit(0x48)                // and rax, rcx
+        emit(0x48) // and rax, rcx
         emit(0x21)
         emit(0xC8)
     }
@@ -699,7 +700,7 @@ fn parseExpr() {
         parseAnd()
         movRcxRax()
         popRax()
-        emit(0x48)                // or rax, rcx
+        emit(0x48) // or rax, rcx
         emit(0x09)
         emit(0xC8)
     }
@@ -748,14 +749,14 @@ fn printText() {
     }
     adv(1)
     if (n == 0) { return }
-    emit(0xE9)                    // jmp over the text
+    emit(0xE9) // jmp over the text
     emit32(n)
     mut i: I64 = 0
     while (i < n) {
         emit(Hw.Rd8(start + i))
         i += 1
     }
-    emit(0x48)                    // lea rdi, [rip - (n + 7)]
+    emit(0x48) // lea rdi, [rip - (n + 7)]
     emit(0x8D)
     emit(0x3D)
     emit32(0 - (n + 7))
@@ -777,7 +778,7 @@ fn stmtPrint() {
             printText()
         } else {
             parseExpr()
-            emit(0x48)            // mov rdi, rax
+            emit(0x48) // mov rdi, rax
             emit(0x89)
             emit(0xC7)
             callApi(PrintNum)
@@ -866,32 +867,32 @@ fn stmtNext() {
     Hw.Set(Hw.SBFor, depth - 1)
     loadSlot(v)
     loadRcx(StepBase + v)
-    emit(0x48)                    // add rax, rcx
+    emit(0x48) // add rax, rcx
     emit(0x01)
     emit(0xC8)
     storeSlot(v)
     loadRdx(LimitBase + v)
-    emit(0x48)                    // test rcx, rcx
+    emit(0x48) // test rcx, rcx
     emit(0x85)
     emit(0xC9)
-    emit(0x0F)                    // jl negative
+    emit(0x0F) // jl negative
     emit(0x8C)
     let toNeg: I64 = here()
     emit32(0)
-    emit(0x48)                    // cmp rax, rdx
+    emit(0x48) // cmp rax, rdx
     emit(0x39)
     emit(0xD0)
-    emit(0x0F)                    // jle top
+    emit(0x0F) // jle top
     emit(0x8E)
     emit32(top - (here() + 4))
-    emit(0xE9)                    // jmp done
+    emit(0xE9) // jmp done
     let toDone: I64 = here()
     emit32(0)
     patch(toNeg, here())
-    emit(0x48)                    // cmp rax, rdx
+    emit(0x48) // cmp rax, rdx
     emit(0x39)
     emit(0xD0)
-    emit(0x0F)                    // jge top
+    emit(0x0F) // jge top
     emit(0x8D)
     emit32(top - (here() + 4))
     patch(toDone, here())
@@ -908,12 +909,12 @@ fn stmtDim() {
         expect(40, 18)
         parseExpr()
         expect(41, 11)
-        emit(0x48)                // add rax, 1
+        emit(0x48) // add rax, 1
         emit(0x83)
         emit(0xC0)
         emit(0x01)
         storeSlot(SizeBase + v)
-        emit(0x48)                // mov rdi, rax
+        emit(0x48) // mov rdi, rax
         emit(0x89)
         emit(0xC7)
         callApi(Alloc)
@@ -967,28 +968,28 @@ fn stmt() {
     if (kw("GOSUB")) {
         let n: I64 = lineNumber()
         loadSlot(CallDepth)
-        emit(0x48)                // add rax, 1
+        emit(0x48) // add rax, 1
         emit(0x83)
         emit(0xC0)
         emit(0x01)
         storeSlot(CallDepth)
-        emit(0xE8)                // call line
+        emit(0xE8) // call line
         addFix(here(), n)
         emit32(0)
         return
     }
     if (kw("RETURN")) {
         loadSlot(CallDepth)
-        emit(0x48)                // test rax, rax
+        emit(0x48) // test rax, rax
         emit(0x85)
         emit(0xC0)
-        jccTo(0x84, -3)           // jz: nothing to return to
-        emit(0x48)                // sub rax, 1
+        jccTo(0x84, -3) // jz: nothing to return to
+        emit(0x48) // sub rax, 1
         emit(0x83)
         emit(0xE8)
         emit(0x01)
         storeSlot(CallDepth)
-        emit(0xC3)                // ret
+        emit(0xC3) // ret
         return
     }
     if (kw("FOR")) {
@@ -1013,7 +1014,7 @@ fn stmt() {
     }
     if (kw("COLOR")) {
         parseExpr()
-        emit(0x48)                // mov rdi, rax
+        emit(0x48) // mov rdi, rax
         emit(0x89)
         emit(0xC7)
         callApi(Color)
@@ -1021,7 +1022,7 @@ fn stmt() {
     }
     if (kw("SLEEP")) {
         parseExpr()
-        emit(0x48)                // mov rdi, rax
+        emit(0x48) // mov rdi, rax
         emit(0x89)
         emit(0xC7)
         callApi(Sleep)
@@ -1068,12 +1069,12 @@ fn stmtAssign() {
                 pushRax()
                 expect(61, 12)
                 parseExpr()
-                emit(0x48)        // mov rdx, rax
+                emit(0x48) // mov rdx, rax
                 emit(0x89)
                 emit(0xC2)
                 popRax()
                 arrayIndex(a)
-                emit(0x48)        // mov [rcx + rax*8], rdx
+                emit(0x48) // mov [rcx + rax*8], rdx
                 emit(0x89)
                 emit(0x14)
                 emit(0xC1)
@@ -1093,12 +1094,12 @@ fn stmtAssign() {
         pushRax()
         expect(61, 12)
         parseExpr()
-        emit(0x48)                // mov rdx, rax
+        emit(0x48) // mov rdx, rax
         emit(0x89)
         emit(0xC2)
         popRax()
         arrayIndex(v)
-        emit(0x48)                // mov [rcx + rax*8], rdx
+        emit(0x48) // mov [rcx + rax*8], rdx
         emit(0x89)
         emit(0x14)
         emit(0xC1)
@@ -1134,16 +1135,16 @@ fn stmtIf() {
         fail(19)
         return
     }
-    emit(0x48)                    // test rax, rax
+    emit(0x48) // test rax, rax
     emit(0x85)
     emit(0xC0)
-    emit(0x0F)                    // jz else
+    emit(0x0F) // jz else
     emit(0x84)
     let toElse: I64 = here()
     emit32(0)
     branch(true)
     if (kw("ELSE")) {
-        emit(0xE9)                // jmp end
+        emit(0xE9) // jmp end
         let toEnd: I64 = here()
         emit32(0)
         patch(toElse, here())
