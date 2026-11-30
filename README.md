@@ -5,8 +5,8 @@ A kernel for an x86_64 PC, written in Zevic (`--freestanding`, no runtime, no he
 - a **text console** on the framebuffer (8x8 font, doubled; scrolling) that is copied to the serial port,
 - **interrupts**: an IDT, the two 8259 PICs, the PIT as a 100 Hz clock, and the PS/2 keyboard (Shift, Caps Lock, Ctrl-C, Ctrl-L),
 - exception handlers that print the fault (a page fault shows the address),
-- a **shell** with `peek`, `poke`, `dump`, `in`, `out`, `mem`, `cpuid` and more,
-- a **persistent disk**: an ATA (IDE) PIO driver and a tiny file system (`ls`, `cat`, `write`, `append`, `cp`, `mv`, `rm`, `df`).
+- a **shell** with a history (Up and Down), `peek`, `poke`, `dump`, `fill`, `in`, `out`, `mem`, `regs`, `cpuid`, `pci`, `date` (the clock of the PC), `calc` (64-bit integers with a check), `beep`, `poweroff` and more,
+- a **persistent disk**: an ATA (IDE) PIO driver and a tiny file system (`ls`, `cat`, `write`, `append`, `cp`, `mv`, `rm`, `df`, `wc`, `grep`, `hexdump`). Rewriting a file puts the new data in a free run and changes one sector of the directory last, so a power cut leaves either the old file or the new one.
 
 Each release has the image (`zevos-X.Y.Z.iso`, BIOS and UEFI) to try in QEMU or to write to a USB stick. To build it you need [Zevic](https://github.com/zevic-lang/zevic) (`zevic`, `zevpm` and `zevimg`), `xorriso` and, to run it, QEMU.
 
@@ -25,7 +25,13 @@ zevic> peek 0xffffffff80000000 q        read 8 bytes (b, w, d or q: 1, 2, 4 or 8
 zevic> poke 0xb8000 0x741 w             write memory
 zevic> dump 0xffffffff80000000 64       hex dump
 zevic> peekp 0xb8000 w                  the same by physical address (through the loader's direct map)
+zevic> fill 0xffffffff90000000 16 0     set memory (a fault comes back to the prompt)
 zevic> in 0x64                          read an I/O port;  out 0x64 0xfe  resets the PC
+zevic> calc (1 << 40) | 0xff            1099511628031  0x100000000ff
+zevic> pci                              the devices on the PCI buses (vendor:device, class)
+zevic> regs                             cr0, cr3, cr4, rflags, rsp
+zevic> date                             the clock of the PC (usually UTC)
+zevic> poweroff                         QEMU and VirtualBox only (no ACPI parser)
 zevic> mem                              the memory map that the loader gave
 zevic> peek 0 b                         a fault: it is printed, and you are back at the prompt
 zevic> format                           make the file system (it asks for `yes`)
@@ -44,7 +50,8 @@ zevic> cat notes.txt                    ...and after a reboot, it is still there
 | `src/Keys.zev` | scancodes to characters, the queue |
 | `src/Disk.zev` | ATA PIO: identify, read a sector, write a sector |
 | `src/Store.zev` | the file system (the layout is at the top of the file) |
-| `src/Shell.zev` | the command line and the commands |
+| `src/Calc.zev` | the calculator (recursive descent over the text of the line) |
+| `src/Shell.zev` | the command line, the history and the commands |
 
 A freestanding Zevic program cannot use `String` values that are built, `Array`, classes or closures. So the kernel keeps its state in numbered slots of one block of memory, the words of a line as (start, length) pairs, and reads and writes memory by address. A string literal can still be read (`s.Len()`, `s.ByteAt(i)`): the font and the keyboard tables are string literals.
 
@@ -52,7 +59,7 @@ When the shell touches an address that the user typed, a flag is set; if the CPU
 
 ## The file system
 
-Sector 0 is the superblock (`ZEVFS001`), sectors 1 and 2 are the directory (32 entries: a 19-character name, the first sector, the size), and the data comes after. A file is one run of sectors, at most 32 KiB; the first free run that is big enough is used. It has no directories, no times, and no journal: a power cut during `write` can lose that file.
+Sector 0 is the superblock (`ZEVFS001`), sectors 1 and 2 are the directory (32 entries: a 19-character name, the first sector, the size), and the data comes after. A file is one run of sectors, at most 32 KiB; the first free run that is big enough is used. It has no directories and no times. A rewrite writes the new data first and then one sector of the directory, so a power cut leaves the old file or the new one (only when the disk is so full that the new data has no room next to the old file is the old space reused, and then the file can be lost). There is no journal for the rest.
 
 ## Not done
 
