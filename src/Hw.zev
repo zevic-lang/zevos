@@ -71,6 +71,7 @@ let SExtended: I64 = 21 // 1 after 0xE0 of the keyboard
 let SFaults: I64 = 22
 let SHistCount: I64 = 27 // lines in the history
 let SHistPos: I64 = 28 // 0, or how far back the arrow keys went
+let SUserFg: I64 = 29 // the text color of the shell (the prompt puts it back after the green of the prompt)
 let SCalcPos: I64 = 40 // the calculator: where it reads, where the text ends, and whether it failed
 let SCalcEnd: I64 = 41
 let SCalcErr: I64 = 42

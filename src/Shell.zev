@@ -28,10 +28,16 @@ fn line() -> I64 {
 }
 
 // ---- reading ----
+// The text color that the user chose (`color`, or a poke at the address that `vars` shows).
+fn userFg() -> I64 {
+    let c: I64 = Hw.Get(Hw.SUserFg)
+    if (c == 0) { Fg } else { c }
+}
+
 fn prompt() {
     Console.Color(Accent)
     Console.Print("zevic> ")
-    Console.Color(Fg)
+    Console.Color(userFg())
 }
 
 // ---- the history: the last 8 lines, each 0-terminated in 256 bytes ----
@@ -252,7 +258,7 @@ fn ok() -> Bool {
 fn error(s: String) {
     Console.Color(Bad)
     Console.Println(s)
-    Console.Color(Fg)
+    Console.Color(userFg())
 }
 
 fn printWord(i: I64) {
@@ -319,7 +325,8 @@ fn help() {
     Console.Println("  dump ADDR [LEN]         hex dump; dumpp: physical address")
     Console.Println("  in PORT [b|w|d]         read an I/O port;   out PORT VALUE [b|w|d]   write one")
     Console.Println("  fill ADDR LEN BYTE      set memory;   calc EXPRESSION   (+ - * / % & | ^ ~ << >> and parentheses)")
-    Console.Println("  mem  cpuid  pci  regs  date  ticks  uptime  sleep MS  hex N  color NAME  beep HZ [MS]")
+    Console.Println("  mem  vars  cpuid  pci  regs  date  ticks  uptime  sleep MS  hex N  beep HZ [MS]")
+    Console.Println("  color NAME|0xRRGGBB     the text color;  bg 0xRRGGBB   the background (clears the screen)")
     Console.Println("  disk  format  ls  cat F  write F TEXT  append F TEXT  cp A B  mv A B  rm F  df")
     Console.Println("  wc F  hexdump F  grep WORD F")
     Console.Println("  crash [ud|int3|page]    try an exception;  reboot  poweroff  halt")
@@ -579,14 +586,82 @@ fn cmdSleep() {
     }
 }
 
+fn setUserFg(rgb: I64) {
+    Hw.Set(Hw.SUserFg, rgb)
+    Console.Color(rgb)
+}
+
+// color NAME or color 0xRRGGBB: the color of the text from now on.
 fn cmdColor() {
-    if (is(1, "white")) { Console.Color(Fg) }
-    else if (is(1, "green")) { Console.Color(Accent) }
-    else if (is(1, "yellow")) { Console.Color(Warn) }
-    else if (is(1, "red")) { Console.Color(Bad) }
-    else if (is(1, "cyan")) { Console.Color(0x4CC9F0) }
-    else if (is(1, "pink")) { Console.Color(0xF28CB1) }
-    else { error("color white|green|yellow|red|cyan|pink") }
+    if (is(1, "white")) { setUserFg(Fg) }
+    else if (is(1, "green")) { setUserFg(Accent) }
+    else if (is(1, "yellow")) { setUserFg(Warn) }
+    else if (is(1, "red")) { setUserFg(Bad) }
+    else if (is(1, "cyan")) { setUserFg(0x4CC9F0) }
+    else if (is(1, "pink")) { setUserFg(0xF28CB1) }
+    else {
+        let v: I64 = number(1)
+        if (ok() && v >= 0 && v <= 0xFFFFFF) { setUserFg(v) }
+        else { error("color white|green|yellow|red|cyan|pink|0xRRGGBB") }
+    }
+}
+
+// bg 0xRRGGBB: the background; the screen is cleared with it.
+fn cmdBg() {
+    let v: I64 = number(1)
+    if (!ok() || v < 0 || v > 0xFFFFFF) {
+        error("bg 0xRRGGBB")
+        return
+    }
+    Hw.Set(Hw.SBg, v)
+    Console.Clear()
+}
+
+fn varLine(name: String, slot: I64) {
+    Console.Print("  ")
+    Console.Print(name)
+    pad(14 - name.Len())
+    hex(Hw.Arena() + Hw.OffState + slot * 8)
+    Console.Print("  (now ")
+    hex(Hw.Get(slot))
+    Console.Println(")")
+}
+
+// vars: where the screen and the variables of the kernel are, for peek, poke and peekp, pokep.
+fn cmdVars() {
+    let fb: I64 = Hw.Get(Hw.SFbAddr)
+    let hh: I64 = Hw.Get(Hw.SHhdm)
+    if (Hw.Get(Hw.SHaveFb) == 0) {
+        Console.Println("no framebuffer (the text goes to the serial port only)")
+    } else {
+        Console.Println("screen (32 bits a pixel, 0x00RRGGBB; the pixel x,y is at address + y * pitch + x * 4):")
+        Console.Print("  virtual   ")
+        hex(fb)
+        Console.Print("   (peek, poke, fill)\n  physical  ")
+        hex(fb - hh)
+        Console.Print("   (peekp, pokep)\n  size      ")
+        Console.PrintDec(Hw.Get(Hw.SFbWidth))
+        Console.Print(" x ")
+        Console.PrintDec(Hw.Get(Hw.SFbHeight))
+        Console.Print(", pitch ")
+        Console.PrintDec(Hw.Get(Hw.SFbPitch))
+        Console.Print(" bytes, ")
+        Console.PrintDec(Hw.Get(Hw.SCols))
+        Console.Print(" x ")
+        Console.PrintDec(Hw.Get(Hw.SRows))
+        Console.Println(" characters")
+    }
+    Console.Print("direct map of the physical memory: ")
+    hex(hh)
+    Console.Println("  (virtual = physical + this)")
+    Console.Println("variables of the kernel (8 bytes each, use q):")
+    varLine("text color", Hw.SFg)
+    varLine("shell color", Hw.SUserFg)
+    varLine("background", Hw.SBg)
+    varLine("cursor column", Hw.SCx)
+    varLine("cursor row", Hw.SCy)
+    varLine("ticks", Hw.STicks)
+    Console.Println("color 0xRRGGBB and bg 0xRRGGBB set the colors without a poke.")
 }
 
 fn cmdHex() {
@@ -1120,6 +1195,8 @@ fn run() {
     else if (is(0, "sleep")) { cmdSleep() }
     else if (is(0, "color")) { cmdColor() }
     else if (is(0, "hex")) { cmdHex() }
+    else if (is(0, "vars")) { cmdVars() }
+    else if (is(0, "bg")) { cmdBg() }
     else if (is(0, "crash")) { cmdCrash() }
     else if (is(0, "disk")) { cmdDisk() }
     else if (is(0, "format")) { cmdFormat() }
@@ -1148,7 +1225,7 @@ fn run() {
         Console.Print("unknown command: ")
         printWord(0)
         Console.Println("   (help lists them)")
-        Console.Color(Fg)
+        Console.Color(userFg())
     }
 }
 
