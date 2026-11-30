@@ -37,7 +37,18 @@ zevic> peek 0 b                         a fault: it is printed, and you are back
 zevic> format                           make the file system (it asks for `yes`)
 zevic> write notes.txt remember the milk
 zevic> cat notes.txt                    ...and after a reboot, it is still there
+zevic> vars                             where the screen and the color variables are (poke them to change colors)
+zevic> samples                          writes hello.bas, fizz.bas, primes.bas, guess.bas, plot.bas
+zevic> run hello.bas                    compiles the BASIC program to machine code and runs it (Ctrl-C stops it)
+zevic> compile hello.bas h.com          saves the machine code as a COM file;  run h.com  runs it
+zevic> edit game.bas                    type numbered lines; a line with only a . saves the file
 ```
+
+## Programs: BASIC, compiled, and the COM format
+
+`run FILE.bas` does not interpret: `src/Basic.zev` compiles the text to x86-64 machine code in an executable segment of the kernel (`.jit`, 256 KiB, linked RWX), and the shell calls it. `compile` saves that code as a **COM file**: a flat binary (at most 32 KiB), position independent, whose entry is its first byte. It is called with the address of the table of services in `rdi` and returns in `rax`; the table (in `native/boot.S`, implemented in `src/Api.zev`) has putc, printnum, printstr, input, inkey, sleep, peek, poke, rnd, sys, cls, color, pset, rect, beep, alloc, fail and poll. Any program that follows this can be a COM file, not only BASIC output; `run X.com` copies it to the executable segment and calls it.
+
+The language: numbered lines (they must go up, 1 to 9999); the statements `REM LET PRINT INPUT IF..THEN..ELSE GOTO GOSUB RETURN FOR..TO..STEP NEXT END STOP DIM CLS COLOR SLEEP POKE PSET RECT BEEP`, several on a line with `:`. Numbers have 64 bits (`0x` or `&H` for hex); the variables are `A` to `Z`, and `DIM A(n)` makes an array of 0 to n. Expressions: `+ - * / MOD`, `= <> < > <= >=` (true is -1), `AND OR NOT`, and `ABS RND PEEK SYS INKEY TICKS`. A FOR loop runs its body at least once. A runtime error (division by zero, an index out of range, RETURN without GOSUB) or Ctrl-C returns to the prompt.
 
 ## How it is made
 
@@ -50,6 +61,8 @@ zevic> cat notes.txt                    ...and after a reboot, it is still there
 | `src/Keys.zev` | scancodes to characters, the queue |
 | `src/Disk.zev` | ATA PIO: identify, read a sector, write a sector |
 | `src/Store.zev` | the file system (the layout is at the top of the file) |
+| `src/Basic.zev` | the BASIC compiler (writes machine code) |
+| `src/Api.zev` | the services that a compiled program calls |
 | `src/Calc.zev` | the calculator (recursive descent over the text of the line) |
 | `src/Shell.zev` | the command line, the history and the commands |
 
@@ -63,7 +76,7 @@ Sector 0 is the superblock (`ZEVFS001`), sectors 1 and 2 are the directory (32 e
 
 ## Not done
 
-Paging of its own (it uses the tables of the loader), a memory allocator, USB, SATA/AHCI and NVMe disks (it needs a disk in IDE mode: QEMU's `if=ide`, or "Legacy/IDE" in the firmware of a real PC), multiple CPUs, programs other than the shell.
+Paging of its own (it uses the tables of the loader), a memory allocator, USB, SATA/AHCI and NVMe disks (it needs a disk in IDE mode: QEMU's `if=ide`, or "Legacy/IDE" in the firmware of a real PC), multiple CPUs. Programs are single-tasking and run in the kernel's address space with full privileges (no user mode).
 
 ## Development
 
