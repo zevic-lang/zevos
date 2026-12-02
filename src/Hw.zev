@@ -6,26 +6,6 @@ module Kernel.Hw
 import Zevic.Unsafe
 
 extern "C" {
-    fn ZvOutb(port: CInt, value: CInt) = "zv_outb"
-    fn ZvInb(port: CInt) -> CInt = "zv_inb"
-    fn ZvOutw(port: CInt, value: CInt) = "zv_outw"
-    fn ZvInw(port: CInt) -> CInt = "zv_inw"
-    fn ZvOutl(port: CInt, value: CInt) = "zv_outl"
-    fn ZvInl(port: CInt) -> CInt = "zv_inl"
-    fn ZvSti() = "zv_sti"
-    fn ZvCli() = "zv_cli"
-    fn ZvHlt() = "zv_hlt"
-    fn ZvCs() -> CInt = "zv_cs"
-    fn ZvCr2() -> CLongLong = "zv_cr2"
-    fn ZvCr0() -> CLongLong = "zv_cr0"
-    fn ZvCr3() -> CLongLong = "zv_cr3"
-    fn ZvCr4() -> CLongLong = "zv_cr4"
-    fn ZvRflags() -> CLongLong = "zv_rflags"
-    fn ZvRsp() -> CLongLong = "zv_rsp"
-    fn ZvLidt(base: CLongLong, limit: CInt) = "zv_lidt"
-    fn ZvTrap() = "zv_trap"
-    fn ZvUd() = "zv_ud"
-    fn ZvCpuid(leaf: CInt, which: CInt) -> CInt = "zv_cpuid"
     fn ZvArena() -> *CVoid = "zv_arena"
     fn ZvJit() -> *CVoid = "zv_jit"
     fn ZvApiTable() -> *CVoid = "zv_api_table"
@@ -36,6 +16,116 @@ extern "C" {
     fn ZvFramebuffer() -> *CVoid = "zv_framebuffer"
     fn ZvHhdm() -> *CVoid = "zv_hhdm"
     fn ZvMemmap() -> *CVoid = "zv_memmap"
+}
+
+// ---- the processor: Unsafe.Asm, no assembly file for them ----
+fn ZvOutb(port: CInt, value: CInt) {
+    unsafe { Unsafe.Asm<Unit>("out dx, al", "{dx},{al}", port.ToI32().ToU16Wrap(), value.ToI32().ToU8Wrap()) }
+}
+
+fn ZvInb(port: CInt) -> CInt {
+    let v: U8 = unsafe { Unsafe.Asm<U8>("in al, dx", "={al},{dx}", port.ToI32().ToU16Wrap()) }
+    v.ToI32().ToCInt()
+}
+
+fn ZvOutw(port: CInt, value: CInt) {
+    unsafe { Unsafe.Asm<Unit>("out dx, ax", "{dx},{ax}", port.ToI32().ToU16Wrap(), value.ToI32().ToU16Wrap()) }
+}
+
+fn ZvInw(port: CInt) -> CInt {
+    let v: U16 = unsafe { Unsafe.Asm<U16>("in ax, dx", "={ax},{dx}", port.ToI32().ToU16Wrap()) }
+    v.ToI32().ToCInt()
+}
+
+fn ZvOutl(port: CInt, value: CInt) {
+    unsafe { Unsafe.Asm<Unit>("out dx, eax", "{dx},{eax}", port.ToI32().ToU16Wrap(), value.ToI32().ToU32Wrap()) }
+}
+
+fn ZvInl(port: CInt) -> CInt {
+    let v: U32 = unsafe { Unsafe.Asm<U32>("in eax, dx", "={eax},{dx}", port.ToI32().ToU16Wrap()) }
+    v.ToI32Wrap().ToCInt()
+}
+
+fn ZvSti() {
+    unsafe { Unsafe.Asm<Unit>("sti", "") }
+}
+
+fn ZvCli() {
+    unsafe { Unsafe.Asm<Unit>("cli", "") }
+}
+
+fn ZvHlt() {
+    unsafe { Unsafe.Asm<Unit>("hlt", "") }
+}
+
+fn ZvCs() -> CInt {
+    let v: U16 = unsafe { Unsafe.Asm<U16>("mov $0, cs", "=r") }
+    v.ToI32().ToCInt()
+}
+
+fn ZvCr0() -> CLongLong {
+    let v: I64 = unsafe { Unsafe.Asm<I64>("mov $0, cr0", "=r") }
+    v.ToCLongLong()
+}
+
+fn ZvCr2() -> CLongLong {
+    let v: I64 = unsafe { Unsafe.Asm<I64>("mov $0, cr2", "=r") }
+    v.ToCLongLong()
+}
+
+fn ZvCr3() -> CLongLong {
+    let v: I64 = unsafe { Unsafe.Asm<I64>("mov $0, cr3", "=r") }
+    v.ToCLongLong()
+}
+
+fn ZvCr4() -> CLongLong {
+    let v: I64 = unsafe { Unsafe.Asm<I64>("mov $0, cr4", "=r") }
+    v.ToCLongLong()
+}
+
+fn ZvRflags() -> CLongLong {
+    let v: I64 = unsafe { Unsafe.Asm<I64>("pushfq\npop $0", "=r") }
+    v.ToCLongLong()
+}
+
+fn ZvRsp() -> CLongLong {
+    let v: I64 = unsafe { Unsafe.Asm<I64>("mov $0, rsp", "=r") }
+    v.ToCLongLong()
+}
+
+// lidt takes the address of 10 bytes (the limit, then the base): they are made on the stack.
+fn ZvLidt(base: CLongLong, limit: CInt) {
+    unsafe {
+        Unsafe.Asm<Unit>("sub rsp, 16\nmov [rsp+2], $0\nmov [rsp], $1\nlidt [rsp]\nadd rsp, 16", "r,r", base.ToI64(), limit.ToI32().ToU16Wrap())
+    }
+}
+
+// a breakpoint, to try the exception path
+fn ZvTrap() {
+    unsafe { Unsafe.Asm<Unit>("int3", "") }
+}
+
+// an invalid opcode
+fn ZvUd() {
+    unsafe { Unsafe.Asm<Unit>("ud2", "") }
+}
+
+// cpuid of a leaf (sub-leaf 0): which = 0 gives eax, 1 ebx, 2 ecx, 3 edx.
+fn ZvCpuid(leaf: CInt, which: CInt) -> CInt {
+    let l: U32 = leaf.ToI32().ToU32Wrap()
+    let w: I32 = which.ToI32()
+    let v: U32 = unsafe {
+        if (w == 1) {
+            Unsafe.Asm<U32>("xor ecx, ecx\ncpuid\nmov eax, ebx", "={eax},{eax},~{rbx},~{rcx},~{rdx}", l)
+        } else if (w == 2) {
+            Unsafe.Asm<U32>("xor ecx, ecx\ncpuid\nmov eax, ecx", "={eax},{eax},~{rbx},~{rcx},~{rdx}", l)
+        } else if (w == 3) {
+            Unsafe.Asm<U32>("xor ecx, ecx\ncpuid\nmov eax, edx", "={eax},{eax},~{rbx},~{rcx},~{rdx}", l)
+        } else {
+            Unsafe.Asm<U32>("xor ecx, ecx\ncpuid", "={eax},{eax},~{rbx},~{rcx},~{rdx}", l)
+        }
+    }
+    v.ToI32Wrap().ToCInt()
 }
 
 // ---- the arena ----
