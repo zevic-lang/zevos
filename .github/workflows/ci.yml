@@ -23,7 +23,7 @@ permissions:
 
 env:
   # The Zevic that builds the kernel: a branch, a tag or a commit of zevic-lang/zevic.
-  ZEVIC_REF: ${{ github.event.inputs.zevic_ref || 'main' }}
+  ZEVIC_REF: ${{ github.event.inputs.zevic_ref || 'v0.8.0' }}
 
 jobs:
   build:
