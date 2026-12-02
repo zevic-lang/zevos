@@ -55,8 +55,7 @@ The language: numbered lines (they must go up, 1 to 9999); the statements `REM L
 | file | what |
 | --- | --- |
 | `native/boot.S` | the entry, the stubs of the 48 interrupt vectors, the table of services, the Limine requests, the memory the kernel owns |
-| `src/Hw.zev` | memory, ports and the processor (`in`, `out`, `cli`, `hlt`, `cr0`–`cr4`, `lidt`, `cpuid`) — the instructions are written in Zevic with `Unsafe.Asm` (Zevic 0.8.0), not in an assembly file |
-| `src/Hw.zev` | ports, memory by address, and the variables of the kernel (a block of memory, since there is no heap) |
+| `src/Hw.zev` | memory by address, the variables of the kernel (a block of memory, since there is no heap), and the processor: `in`, `out`, `cli`, `hlt`, `cr0`–`cr4`, `lidt` and `cpuid` are written in Zevic with `Unsafe.Asm` (Zevic 0.8.0), not in an assembly file |
 | `src/Console.zev` | the serial port, the framebuffer, the font, numbers |
 | `src/Cpu.zev` | the IDT, the PICs, the PIT, the handler `zv_isr` |
 | `src/Keys.zev` | scancodes to characters, the queue |
