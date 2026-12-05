@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the kernel and the image, boots it in QEMU with a disk, and checks a session of the shell.
-# usage: ./run.sh   (zevic, zevpm and zevimg on PATH, or in $ZEVIC_BIN; needs qemu and xorriso)
+# usage: ./run.sh   (zevicc, zevpm and zevimg on PATH, or in $ZEVIC_BIN; needs qemu and xorriso)
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ -n "${ZEVIC_BIN:-}" ]; then PATH="$ZEVIC_BIN:$PATH"; fi
