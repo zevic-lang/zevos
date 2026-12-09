@@ -187,7 +187,7 @@ fn wordLen(i: I64) -> I64 {
 }
 
 // True if the word i is the string s.
-fn is(i: I64, s: String) -> Bool {
+fn isWord(i: I64, s: String) -> Bool {
     if (i >= argc()) { return false }
     if (wordLen(i) != s.Len()) { return false }
     mut k: I64 = 0
@@ -295,10 +295,10 @@ fn hex(n: I64) {
 // The width of an access: b, w, d or q (1, 2, 4 or 8 bytes). 0 if the word is not one of them.
 fn width(i: I64) -> I64 {
     if (i >= argc()) { return 1 }
-    if (is(i, "b")) { return 1 }
-    if (is(i, "w")) { return 2 }
-    if (is(i, "d")) { return 4 }
-    if (is(i, "q")) { return 8 }
+    if (isWord(i, "b")) { return 1 }
+    if (isWord(i, "w")) { return 2 }
+    if (isWord(i, "d")) { return 4 }
+    if (isWord(i, "q")) { return 8 }
     0
 }
 
@@ -596,12 +596,12 @@ fn setUserFg(rgb: I64) {
 
 // color NAME or color 0xRRGGBB: the color of the text from now on.
 fn cmdColor() {
-    if (is(1, "white")) { setUserFg(Fg) }
-    else if (is(1, "green")) { setUserFg(Accent) }
-    else if (is(1, "yellow")) { setUserFg(Warn) }
-    else if (is(1, "red")) { setUserFg(Bad) }
-    else if (is(1, "cyan")) { setUserFg(0x4CC9F0) }
-    else if (is(1, "pink")) { setUserFg(0xF28CB1) }
+    if (isWord(1, "white")) { setUserFg(Fg) }
+    else if (isWord(1, "green")) { setUserFg(Accent) }
+    else if (isWord(1, "yellow")) { setUserFg(Warn) }
+    else if (isWord(1, "red")) { setUserFg(Bad) }
+    else if (isWord(1, "cyan")) { setUserFg(0x4CC9F0) }
+    else if (isWord(1, "pink")) { setUserFg(0xF28CB1) }
     else {
         let v: I64 = number(1)
         if (ok() && v >= 0 && v <= 0xFFFFFF) { setUserFg(v) }
@@ -680,8 +680,8 @@ fn cmdHex() {
 }
 
 fn cmdCrash() {
-    if (is(1, "int3")) { Hw.ZvTrap() }
-    else if (is(1, "page")) {
+    if (isWord(1, "int3")) { Hw.ZvTrap() }
+    else if (isWord(1, "page")) {
         Console.Println("reading the address 0 with no guard:")
         let _: I64 = Hw.Rd8(0)
     } else {
@@ -927,7 +927,7 @@ fn cmdFormat() {
     Console.Print("erase every file? type yes: ")
     ReadLine()
     split()
-    if (!is(0, "yes")) {
+    if (!isWord(0, "yes")) {
         Console.Println("not done")
         return
     }
@@ -1331,53 +1331,53 @@ fn reboot() {
 
 fn run() {
     if (argc() == 0) { return }
-    if (is(0, "help") || is(0, "?")) { help() }
-    else if (is(0, "clear")) { Console.Clear() }
-    else if (is(0, "echo")) { cmdEcho() }
-    else if (is(0, "peek")) { cmdPeek(false) }
-    else if (is(0, "peekp")) { cmdPeek(true) }
-    else if (is(0, "poke")) { cmdPoke(false) }
-    else if (is(0, "pokep")) { cmdPoke(true) }
-    else if (is(0, "dump")) { cmdDump(false) }
-    else if (is(0, "dumpp")) { cmdDump(true) }
-    else if (is(0, "in")) { cmdIn() }
-    else if (is(0, "out")) { cmdOut() }
-    else if (is(0, "mem")) { cmdMem() }
-    else if (is(0, "cpuid")) { cmdCpuid() }
-    else if (is(0, "ticks") || is(0, "uptime")) { cmdTicks() }
-    else if (is(0, "sleep")) { cmdSleep() }
-    else if (is(0, "color")) { cmdColor() }
-    else if (is(0, "hex")) { cmdHex() }
-    else if (is(0, "vars")) { cmdVars() }
-    else if (is(0, "bg")) { cmdBg() }
-    else if (is(0, "crash")) { cmdCrash() }
-    else if (is(0, "disk")) { cmdDisk() }
-    else if (is(0, "format")) { cmdFormat() }
-    else if (is(0, "ls")) { cmdLs() }
-    else if (is(0, "cat")) { cmdCat() }
-    else if (is(0, "write")) { cmdWrite(false) }
-    else if (is(0, "append")) { cmdWrite(true) }
-    else if (is(0, "cp")) { cmdCp(false) }
-    else if (is(0, "mv")) { cmdCp(true) }
-    else if (is(0, "rm")) { cmdRm() }
-    else if (is(0, "df")) { cmdDf() }
-    else if (is(0, "calc")) { cmdCalc() }
-    else if (is(0, "date")) { cmdDate() }
-    else if (is(0, "pci")) { cmdPci() }
-    else if (is(0, "regs")) { cmdRegs() }
-    else if (is(0, "beep")) { cmdBeep() }
-    else if (is(0, "fill")) { cmdFill() }
-    else if (is(0, "wc")) { cmdWc() }
-    else if (is(0, "hexdump")) { cmdHexdump() }
-    else if (is(0, "grep")) { cmdGrep() }
-    else if (is(0, "run")) { cmdRun() }
-    else if (is(0, "compile")) { cmdCompile() }
-    else if (is(0, "edit")) { cmdEdit() }
-    else if (is(0, "list")) { cmdCat() }
-    else if (is(0, "samples")) { cmdSamples() }
-    else if (is(0, "poweroff")) { cmdPoweroff() }
-    else if (is(0, "reboot")) { reboot() }
-    else if (is(0, "halt")) { halt() }
+    if (isWord(0, "help") || isWord(0, "?")) { help() }
+    else if (isWord(0, "clear")) { Console.Clear() }
+    else if (isWord(0, "echo")) { cmdEcho() }
+    else if (isWord(0, "peek")) { cmdPeek(false) }
+    else if (isWord(0, "peekp")) { cmdPeek(true) }
+    else if (isWord(0, "poke")) { cmdPoke(false) }
+    else if (isWord(0, "pokep")) { cmdPoke(true) }
+    else if (isWord(0, "dump")) { cmdDump(false) }
+    else if (isWord(0, "dumpp")) { cmdDump(true) }
+    else if (isWord(0, "in")) { cmdIn() }
+    else if (isWord(0, "out")) { cmdOut() }
+    else if (isWord(0, "mem")) { cmdMem() }
+    else if (isWord(0, "cpuid")) { cmdCpuid() }
+    else if (isWord(0, "ticks") || isWord(0, "uptime")) { cmdTicks() }
+    else if (isWord(0, "sleep")) { cmdSleep() }
+    else if (isWord(0, "color")) { cmdColor() }
+    else if (isWord(0, "hex")) { cmdHex() }
+    else if (isWord(0, "vars")) { cmdVars() }
+    else if (isWord(0, "bg")) { cmdBg() }
+    else if (isWord(0, "crash")) { cmdCrash() }
+    else if (isWord(0, "disk")) { cmdDisk() }
+    else if (isWord(0, "format")) { cmdFormat() }
+    else if (isWord(0, "ls")) { cmdLs() }
+    else if (isWord(0, "cat")) { cmdCat() }
+    else if (isWord(0, "write")) { cmdWrite(false) }
+    else if (isWord(0, "append")) { cmdWrite(true) }
+    else if (isWord(0, "cp")) { cmdCp(false) }
+    else if (isWord(0, "mv")) { cmdCp(true) }
+    else if (isWord(0, "rm")) { cmdRm() }
+    else if (isWord(0, "df")) { cmdDf() }
+    else if (isWord(0, "calc")) { cmdCalc() }
+    else if (isWord(0, "date")) { cmdDate() }
+    else if (isWord(0, "pci")) { cmdPci() }
+    else if (isWord(0, "regs")) { cmdRegs() }
+    else if (isWord(0, "beep")) { cmdBeep() }
+    else if (isWord(0, "fill")) { cmdFill() }
+    else if (isWord(0, "wc")) { cmdWc() }
+    else if (isWord(0, "hexdump")) { cmdHexdump() }
+    else if (isWord(0, "grep")) { cmdGrep() }
+    else if (isWord(0, "run")) { cmdRun() }
+    else if (isWord(0, "compile")) { cmdCompile() }
+    else if (isWord(0, "edit")) { cmdEdit() }
+    else if (isWord(0, "list")) { cmdCat() }
+    else if (isWord(0, "samples")) { cmdSamples() }
+    else if (isWord(0, "poweroff")) { cmdPoweroff() }
+    else if (isWord(0, "reboot")) { reboot() }
+    else if (isWord(0, "halt")) { halt() }
     else {
         Console.Color(Bad)
         Console.Print("unknown command: ")
